@@ -5,6 +5,39 @@ All notable changes to Chisel are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.0]: 2026-11-29
+
+From two days of Chisel 0.24.0 behind Mem-Harness on a large Rust workspace, with about sixty agents. The harness moved the snapshot outside the project (`CHISEL_STORAGE_DIR`), so Chisel started empty, and every tool answered as if the project had no tests (`stats`: every count 0). `analyze` then advised `start_job`, which the harness had switched off. The lead wrote every agent's test list by hand, and each finisher reported "seen failing once" in prose.
+
+### Fixed
+
+- **An empty snapshot never answers like a real one, and needs no set-up.** A read tool (`diff_impact`, `suggest_tests`, `impact`, `test_gaps`, `risk_map`, `stale_tests`, `triage`, `stats`, `churn`, `ownership`, `coupling`, `history`, `who_reviews`, `trace`) on a project never analysed analyses it first, then answers; `analyzed_first` says so once ("Chisel had no snapshot of this project, so this call analysed it first (847 code files, ..., 25 s)"). The CLI analyses inline. Over MCP the analysis runs as a job and the call waits up to 90 s (`CHISEL_MCP_WAIT_SECS` when set); still running then, the reply is `status: "building"` with `isError`, the `job_id` and a `summary` naming the call to make. On that workspace a first analysis took 25 s, so the first call answers. `no_data` now only means "analysed, and no code file Chisel reads is here".
+- **Errors and not-ready answers are `isError` over MCP**: `error`, `git_error`, `no_data`, `building`, an unknown job (`not_found`) and a failed job.
+- **No hint names a switched-off tool.** The "use start_job with kind='analyze'" hint is gone (analyze and update no longer need it). `job_status` and `cancel_job` moved to `core`, because any reply can carry a `job_id`; `maintenance` keeps `start_job` and `optimize_storage`. `next_steps` drops steps whose tool is hidden, the eval warning names `risk_map` only when it is on, and the `initialize` instructions mention `issues` only when that group is on. `tests/round3.rs` switches off every other group and walks every hint, summary, message and step of a dozen calls.
+- **Tools are named as the agent sees them.** With `MEM_HARNESS_TOOL_PREFIX` set (Mem-Harness: `chisel_`), hints, summaries, messages and `next_steps` say `chisel_job_status`, not `job_status`. With `MEM_HARNESS=1` the instructions leave out standalone advice (`project_dir`, storage, `serve-mcp`, the groups line).
+- **A job's progress no longer rewrites the snapshot once per file.** It is kept in memory for `job_status`; the snapshot is written when the job starts and ends.
+
+### Changed
+
+- **`analyze` and `update` block until done over MCP** and return the result: the host moves a long call to the background and tells the agent when it returns. `waitSeconds` asks for an early answer: `status: "running"` (or `queued`) with `job_id`, `progress_pct` and a `summary`. `CHISEL_MCP_WAIT_SECS`, when set, still caps the wait (it was the default 25 s; such a reply was `auto_queued`, now `running`). `auto_queued` remains only for the HTTP server's forced analyze.
+- **`job_status` takes `waitSeconds`** and by default waits until the job ends (its time limit plus a minute); `waitSeconds: 0` reads progress at once. Every job answer has top-level `status` (`queued`, `running`, `completed`, `failed`, `cancelled`, `not_found`) and a one-line `summary` ("analyze completed: 847 code files, ..."; a failure names its cause and the next call). An unknown job was `status: "error"`; it is `not_found`.
+- **A job has a time limit**: `CHISEL_JOB_TIME_LIMIT_SECS` (default 21600, six hours). Past it the job stops between files and ends `failed`, naming the limit. Jobs are threads of the server and start no process of their own.
+
+### Added
+
+- **`chisel ready [--json]`**: one line, `{"tool":"chisel","version","ready","state","summary","fix"}`, `state` one of `ready`, `stale` (analysed at an older HEAD; still answers, `fix` update), `empty`, `missing`, `building`, `damaged`. It reads `counts.json`, which every save now writes beside the snapshot, and the `.git` files; it scans no tree, takes no lock, creates nothing and exits 0. `fix` is `chisel analyze`, or `chisel_analyze` behind the harness.
+- **`annotations.readOnlyHint`** in `tools/list` on every tool that changes nothing outside Chisel's rebuildable snapshot: the readers, `analyze`, `update`, `job_status`, the lock checks and `issues`/`issue`/`trace`. Not on `record_result`, `start_job`, `cancel_job`, `optimize_storage` or the lock writers.
+- **A recorded result is evidence.** `record_result`'s reply carries `evidence`, `chisel:.chisel/store#test:<id>`, which `adsertio_claim` takes as it is (the path stays logical wherever `CHISEL_STORAGE_DIR` puts the snapshot), and for a result in git `tree` and `dirty`. Every result row now keeps `tree`, a failure's too. `record_result` takes `worktree_root`: the worktree the test ran in, whose HEAD and tree are recorded (the result still goes to this project's snapshot).
+- **A recorded failure is an issue made by the run.** `record_result` with `passed: false` opens an issue (suspects included) or counts on the open one, as the capture hook does for a run, and the reply says which (`issue`, `issue_status`: `opened`, `open`, `reopened`); a pass closes the test's open issue (`closed`). Issues keep `last_tree`; one closed by a pass on the tree it last failed on, or with no code change, is `flaky`, and `issues` lists the flaky ones of the last 7 days (or `since`) under `flaky`, so "seen failing once" is not lost when the test passes.
+- **`diff_impact` says which reached tests have not run on this tree.** Once any result names a tree, the reply adds `tested_on_tree` (`{tree, passed, failed}` among the reached tests, guards included) and `not_run_on_tree` (reached tests with no result on the working tree as it is now, 30 at most; `not_run_on_tree_total` past that). Its description now leads with "Which tests do I need to run for what I just changed?". On that workspace, `diff_impact ref=HEAD~1` answers with `run` commands such as `cargo test -p <crate> --lib -- <names>`.
+- **Behind Mem-Harness the working directory is the project** (`MEM_HARNESS=1`), even outside git; without the harness a folder outside git still needs `CHISEL_PROJECT_DIR`.
+
+### Checked
+
+- **Worktree overlays with a function added and one deleted** (report 3.10): a branch in a real `git worktree` that deletes `perimeter` with its test and adds `diagonal` with a new one. `diff_impact` and `suggest_tests` with `worktree_root` name the new test, not the deleted one, and leave untouched files' tests out; main's own answer is unchanged. No code change was needed; the test is `a_worktree_branch_with_a_function_added_and_one_deleted`.
+
+`tools/list` is about 1.6 KB larger (`waitSeconds`, `annotations`, `worktree_root` on `record_result`, longer descriptions for jobs and results).
+
 ## [0.25.0]: 2026-11-26
 
 From an A/B run (MiniSQL, 2026-11-21): `serve-mcp` with `"env": {}` started in a folder of about 50 repositories that is not itself one, indexed all of it as one project, and `analyze` hung for the client's 30-minute timeout twice, after which the server disconnected. `diff_impact` also suggested `pytest` for a unittest project with no pytest installed, and answered `stale_db` until `update` was run by hand.

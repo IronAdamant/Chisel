@@ -44,7 +44,10 @@ fn identifier(name: &str) -> bool {
 }
 
 fn lines_of(raw: &str) -> Vec<String> {
-    raw.lines().map(|l| l.trim_end_matches('\r').to_string()).filter(|l| !l.is_empty()).collect()
+    raw.lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 /// Parsed git output that the replay needs. `None` when any of it failed.
@@ -58,19 +61,59 @@ pub(crate) struct Prefetched {
 
 /// Run the batched git calls for `scope`. `whole_repo` streams every code file rather than
 /// only the files in scope. `analyze` starts this before it extracts units.
-pub(crate) fn prefetch(git: &GitAnalyzer, scope: &[String], whole_repo: bool) -> Option<Prefetched> {
-    let pathspecs: Vec<String> = if whole_repo || scope.len() > 200 { history::pathspecs() } else { scope.iter().map(|p| format!(":(literal){p}")).collect() };
+pub(crate) fn prefetch(
+    git: &GitAnalyzer,
+    scope: &[String],
+    whole_repo: bool,
+) -> Option<Prefetched> {
+    let pathspecs: Vec<String> = if whole_repo || scope.len() > 200 {
+        history::pathspecs()
+    } else {
+        scope.iter().map(|p| format!(":(literal){p}")).collect()
+    };
     let quote_off = ["-c".to_string(), "core.quotePath=false".to_string()];
     type Raw = Option<String>;
-    let (line_raw, blame_raw, dirty_raw, head_raw, attrs): (Raw, Raw, Raw, Raw, Option<HashSet<String>>) = std::thread::scope(|s| {
+    let (line_raw, blame_raw, dirty_raw, head_raw, attrs): (
+        Raw,
+        Raw,
+        Raw,
+        Raw,
+        Option<HashSet<String>>,
+    ) = std::thread::scope(|s| {
         let line = s.spawn(|| git.run_args(&history::stream_args(false, &pathspecs)));
         let blame = s.spawn(|| git.run_args(&history::stream_args(true, &pathspecs)));
-        let dirty = s.spawn(|| git.run_args(&[&quote_off[..], &["diff".into(), "--name-only".into(), "HEAD".into()]].concat()));
-        let in_head = s.spawn(|| git.run_args(&[&quote_off[..], &["ls-tree".into(), "-r".into(), "--name-only".into(), "HEAD".into()]].concat()));
+        let dirty = s.spawn(|| {
+            git.run_args(
+                &[
+                    &quote_off[..],
+                    &["diff".into(), "--name-only".into(), "HEAD".into()],
+                ]
+                .concat(),
+            )
+        });
+        let in_head = s.spawn(|| {
+            git.run_args(
+                &[
+                    &quote_off[..],
+                    &[
+                        "ls-tree".into(),
+                        "-r".into(),
+                        "--name-only".into(),
+                        "HEAD".into(),
+                    ],
+                ]
+                .concat(),
+            )
+        });
         let attrs = s.spawn(|| {
             let mut plain = HashSet::new();
             for chunk in scope.chunks(100) {
-                let mut args = vec!["check-attr".to_string(), "-z".into(), "diff".into(), "--".into()];
+                let mut args = vec![
+                    "check-attr".to_string(),
+                    "-z".into(),
+                    "diff".into(),
+                    "--".into(),
+                ];
                 args.extend(chunk.iter().cloned());
                 let out = git.run_args(&args).ok()?;
                 let fields: Vec<&str> = out.split('\0').collect();
@@ -82,8 +125,16 @@ pub(crate) fn prefetch(git: &GitAnalyzer, scope: &[String], whole_repo: bool) ->
             }
             Some(plain)
         });
-        let out = |h: std::thread::ScopedJoinHandle<'_, Result<String, git::GitError>>| h.join().ok().and_then(|r| r.ok());
-        (out(line), out(blame), out(dirty), out(in_head), attrs.join().ok().flatten())
+        let out = |h: std::thread::ScopedJoinHandle<'_, Result<String, git::GitError>>| {
+            h.join().ok().and_then(|r| r.ok())
+        };
+        (
+            out(line),
+            out(blame),
+            out(dirty),
+            out(in_head),
+            attrs.join().ok().flatten(),
+        )
     });
     let mut line_history = History::new(history::parse_stream(&line_raw?));
     let mut blame_history = History::new(history::parse_stream(&blame_raw?));
@@ -94,7 +145,13 @@ pub(crate) fn prefetch(git: &GitAnalyzer, scope: &[String], whole_repo: bool) ->
             blame_history.resolve_first_parents(&raw);
         }
     }
-    Some(Prefetched { line_history, blame_history, dirty_raw: dirty_raw?, head_raw: head_raw?, plain: attrs? })
+    Some(Prefetched {
+        line_history,
+        blame_history,
+        dirty_raw: dirty_raw?,
+        head_raw: head_raw?,
+        plain: attrs?,
+    })
 }
 
 /// `renames`: `(commit hash, new path)` of every rename the numstat history saw.
@@ -109,20 +166,52 @@ pub(crate) fn churn_and_blame(
 ) -> ChurnAndBlame {
     // Blame alone for many files would read the whole code history; per-file blame is the cheaper
     // bound there. With function churn to compute the stream always wins.
-    if !stream || (blame_files.is_empty() && tasks.is_empty()) || (tasks.is_empty() && blame_files.len() > 200) {
+    if !stream
+        || (blame_files.is_empty() && tasks.is_empty())
+        || (tasks.is_empty() && blame_files.len() > 200)
+    {
         return spawned(git, blame_files, tasks);
     }
-    let scope: BTreeSet<&str> = blame_files.iter().map(|s| s.as_str()).chain(tasks.iter().map(|t| t.0.as_str())).collect();
+    let scope: BTreeSet<&str> = blame_files
+        .iter()
+        .map(|s| s.as_str())
+        .chain(tasks.iter().map(|t| t.0.as_str()))
+        .collect();
     let scope_list: Vec<String> = scope.iter().map(|s| s.to_string()).collect();
-    replay(git, project, blame_files, tasks, renames, prefetch(git, &scope_list, whole_repo))
+    replay(
+        git,
+        project,
+        blame_files,
+        tasks,
+        renames,
+        prefetch(git, &scope_list, whole_repo),
+    )
 }
 
 /// Replay prefetched history for each task and blame file; spawn git for the rest.
-pub(crate) fn replay(git: &GitAnalyzer, project: &Path, blame_files: &[String], tasks: &[Task], renames: &HashSet<(String, String)>, pre: Option<Prefetched>) -> ChurnAndBlame {
-    let Some(Prefetched { line_history, blame_history, dirty_raw, head_raw, plain }) = pre else {
+pub(crate) fn replay(
+    git: &GitAnalyzer,
+    project: &Path,
+    blame_files: &[String],
+    tasks: &[Task],
+    renames: &HashSet<(String, String)>,
+    pre: Option<Prefetched>,
+) -> ChurnAndBlame {
+    let Some(Prefetched {
+        line_history,
+        blame_history,
+        dirty_raw,
+        head_raw,
+        plain,
+    }) = pre
+    else {
         return spawned(git, blame_files, tasks);
     };
-    let scope: BTreeSet<&str> = blame_files.iter().map(|s| s.as_str()).chain(tasks.iter().map(|t| t.0.as_str())).collect();
+    let scope: BTreeSet<&str> = blame_files
+        .iter()
+        .map(|s| s.as_str())
+        .chain(tasks.iter().map(|t| t.0.as_str()))
+        .collect();
     let dirty: HashSet<String> = lines_of(&dirty_raw).into_iter().collect();
     let in_head: HashSet<String> = lines_of(&head_raw).into_iter().collect();
 
@@ -141,36 +230,79 @@ pub(crate) fn replay(git: &GitAnalyzer, project: &Path, blame_files: &[String], 
             }
         }
     }
-    let replayable = |f: &str| in_head.contains(f) && plain.contains(f) && !added_from_outside.contains(f);
+    let replayable =
+        |f: &str| in_head.contains(f) && plain.contains(f) && !added_from_outside.contains(f);
 
     // HEAD content: the worktree when it matches HEAD, else the committed blob. Blame of a dirty
     // or unreplayable file needs real `git blame` (worktree lines); those spawns run meanwhile.
-    let wanted: Vec<String> = scope.iter().filter(|f| replayable(f)).map(|f| f.to_string()).collect();
-    let early_blames: Vec<usize> = (0..blame_files.len()).filter(|&i| in_head.contains(&blame_files[i]) && (dirty.contains(&blame_files[i]) || !replayable(&blame_files[i]))).collect();
-    let (committed, early_blocks): (Vec<Option<Vec<String>>>, Vec<Vec<BlameBlock>>) = std::thread::scope(|s| {
-        let blames = s.spawn(|| pool_map(&early_blames, |&i| git.blame(&blame_files[i]).unwrap_or_default()));
-        let committed = pool_map(&wanted, |f| {
-            let text = if dirty.contains(f) { git.head_blob(f).ok()? } else { String::from_utf8_lossy(&std::fs::read(project.join(f)).ok()?).into_owned() };
-            Some(history::split_lines(&text))
+    let wanted: Vec<String> = scope
+        .iter()
+        .filter(|f| replayable(f))
+        .map(|f| f.to_string())
+        .collect();
+    let early_blames: Vec<usize> = (0..blame_files.len())
+        .filter(|&i| {
+            in_head.contains(&blame_files[i])
+                && (dirty.contains(&blame_files[i]) || !replayable(&blame_files[i]))
+        })
+        .collect();
+    let (committed, early_blocks): (Vec<Option<Vec<String>>>, Vec<Vec<BlameBlock>>) =
+        std::thread::scope(|s| {
+            let blames = s.spawn(|| {
+                pool_map(&early_blames, |&i| {
+                    git.blame(&blame_files[i]).unwrap_or_default()
+                })
+            });
+            let committed = pool_map(&wanted, |f| {
+                let text = if dirty.contains(f) {
+                    git.head_blob(f).ok()?
+                } else {
+                    String::from_utf8_lossy(&std::fs::read(project.join(f)).ok()?).into_owned()
+                };
+                Some(history::split_lines(&text))
+            });
+            (committed, blames.join().unwrap_or_default())
         });
-        (committed, blames.join().unwrap_or_default())
-    });
-    let content: HashMap<&str, Vec<String>> = wanted.iter().zip(committed).filter_map(|(f, c)| Some((f.as_str(), c?))).collect();
+    let content: HashMap<&str, Vec<String>> = wanted
+        .iter()
+        .zip(committed)
+        .filter_map(|(f, c)| Some((f.as_str(), c?)))
+        .collect();
 
     // `git log -L` and `git blame` both fail on a path that is not in HEAD.
-    let mut logs: Vec<Option<Option<Vec<Commit>>>> = tasks.iter().map(|t| if in_head.contains(&t.0) { None } else { Some(None) }).collect();
+    let mut logs: Vec<Option<Option<Vec<Commit>>>> = tasks
+        .iter()
+        .map(|t| {
+            if in_head.contains(&t.0) {
+                None
+            } else {
+                Some(None)
+            }
+        })
+        .collect();
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, t) in tasks.iter().enumerate() {
         by_file.entry(t.0.as_str()).or_default().push(i);
     }
     for (file, idxs) in &by_file {
-        let Some(lines) = content.get(file) else { continue };
-        let mut names: Vec<&str> = idxs.iter().map(|&i| tasks[i].2.as_str()).filter(|n| identifier(n)).collect();
+        let Some(lines) = content.get(file) else {
+            continue;
+        };
+        let mut names: Vec<&str> = idxs
+            .iter()
+            .map(|&i| tasks[i].2.as_str())
+            .filter(|n| identifier(n))
+            .collect();
         names.sort();
         names.dedup();
-        let ranges: Vec<Option<(usize, usize)>> = names.iter().map(|n| history::funcname_range(lines, n)).collect();
+        let ranges: Vec<Option<(usize, usize)>> = names
+            .iter()
+            .map(|n| history::funcname_range(lines, n))
+            .collect();
         let found: Vec<(usize, usize)> = ranges.iter().flatten().copied().collect();
-        let Some(shown) = line_history.line_logs(file, &found) else { continue };
+        let Some(shown) = line_history.line_logs(file, &found) else {
+            continue;
+        };
         let mut by_name: HashMap<&str, Option<Vec<Commit>>> = HashMap::new();
         let mut k = 0;
         for (name, range) in names.iter().zip(&ranges) {
@@ -179,8 +311,23 @@ pub(crate) fn replay(git: &GitAnalyzer, project: &Path, blame_files: &[String], 
                     .iter()
                     .map(|s| {
                         let c = &line_history.commits[s.commit];
-                        let files = if s.insertions > 0 || s.deletions > 0 { vec![GitFile { path: String::new(), insertions: s.insertions, deletions: s.deletions }] } else { Vec::new() };
-                        Commit { hash: c.hash.clone(), author: c.author.clone(), author_email: c.email.clone(), date: git::utc_z(&c.date), message: c.subject.clone(), files }
+                        let files = if s.insertions > 0 || s.deletions > 0 {
+                            vec![GitFile {
+                                path: String::new(),
+                                insertions: s.insertions,
+                                deletions: s.deletions,
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                        Commit {
+                            hash: c.hash.clone(),
+                            author: c.author.clone(),
+                            author_email: c.email.clone(),
+                            date: git::utc_z(&c.date),
+                            message: c.subject.clone(),
+                            files,
+                        }
                     })
                     .collect();
                 k += 1;
@@ -212,16 +359,25 @@ pub(crate) fn replay(git: &GitAnalyzer, project: &Path, blame_files: &[String], 
     }
 
     let spawn_tasks: Vec<usize> = (0..tasks.len()).filter(|&i| logs[i].is_none()).collect();
-    let spawn_blames: Vec<usize> = (0..blame_files.len()).filter(|&i| blames[i].is_none()).collect();
-    let spawned_logs = pool_map(&spawn_tasks, |&i| git.function_log(&tasks[i].0, &tasks[i].2).ok());
+    let spawn_blames: Vec<usize> = (0..blame_files.len())
+        .filter(|&i| blames[i].is_none())
+        .collect();
+    let spawned_logs = pool_map(&spawn_tasks, |&i| {
+        git.function_log(&tasks[i].0, &tasks[i].2).ok()
+    });
     for (&i, log) in spawn_tasks.iter().zip(spawned_logs) {
         logs[i] = Some(log);
     }
-    let spawned_blames = pool_map(&spawn_blames, |&i| git.blame(&blame_files[i]).unwrap_or_default());
+    let spawned_blames = pool_map(&spawn_blames, |&i| {
+        git.blame(&blame_files[i]).unwrap_or_default()
+    });
     for (&i, b) in spawn_blames.iter().zip(spawned_blames) {
         blames[i] = Some(b);
     }
-    ChurnAndBlame { logs: logs.into_iter().map(|l| l.flatten()).collect(), blames: blames.into_iter().map(|b| b.unwrap_or_default()).collect() }
+    ChurnAndBlame {
+        logs: logs.into_iter().map(|l| l.flatten()).collect(),
+        blames: blames.into_iter().map(|b| b.unwrap_or_default()).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -230,9 +386,18 @@ mod tests {
 
     #[test]
     fn numstat_rename_paths() {
-        assert_eq!(numstat_rename_target("src/{a.rs => b.rs}"), Some("src/b.rs".into()));
-        assert_eq!(numstat_rename_target("{old => new}/x.py"), Some("new/x.py".into()));
-        assert_eq!(numstat_rename_target("src/{sub => }/x.py"), Some("src/x.py".into()));
+        assert_eq!(
+            numstat_rename_target("src/{a.rs => b.rs}"),
+            Some("src/b.rs".into())
+        );
+        assert_eq!(
+            numstat_rename_target("{old => new}/x.py"),
+            Some("new/x.py".into())
+        );
+        assert_eq!(
+            numstat_rename_target("src/{sub => }/x.py"),
+            Some("src/x.py".into())
+        );
         assert_eq!(numstat_rename_target("a.py => b.py"), Some("b.py".into()));
         assert_eq!(numstat_rename_target("plain.py"), None);
     }

@@ -14,7 +14,12 @@ pub fn extract_deps(path: &str, content: &str) -> Vec<Dep> {
 
 /// `project` lets `.chisel/extensions.toml` name a dependency extractor.
 /// `CHISEL_DEP_EXTRACTOR` still wins, and does not need `allow_repo`.
-pub fn extract_deps_in(path: &str, content: &str, project: Option<&std::path::Path>, allow_repo: bool) -> Vec<Dep> {
+pub fn extract_deps_in(
+    path: &str,
+    content: &str,
+    project: Option<&std::path::Path>,
+    allow_repo: bool,
+) -> Vec<Dep> {
     if let Some(custom) = super::custom_deps(path, content, project, allow_repo) {
         return custom;
     }
@@ -46,7 +51,11 @@ fn import_lines(content: &str, prefixes: &[&str], seps: &[&str], with_calls: boo
         }
         let Some(rest) = rest else { continue };
         let rest = rest.trim_start_matches("static ");
-        let path = rest.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '"' || c == '\'' || c == ';');
+        let path = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c| c == '"' || c == '\'' || c == ';');
         if path.is_empty() || path == "*" {
             continue;
         }
@@ -77,7 +86,9 @@ fn include_lines(content: &str) -> Vec<Dep> {
     let mut deps = Vec::new();
     for line in content.lines() {
         let t = line.trim();
-        let Some(rest) = t.strip_prefix("#include") else { continue };
+        let Some(rest) = t.strip_prefix("#include") else {
+            continue;
+        };
         let rest = rest.trim();
         let path = rest.trim_matches(|c| c == '<' || c == '>' || c == '"' || c == ' ');
         if path.is_empty() {
@@ -99,9 +110,13 @@ fn ruby_requires(content: &str) -> Vec<Dep> {
     let mut deps = Vec::new();
     for line in content.lines() {
         let t = line.trim();
-        let rest = t.strip_prefix("require_relative ").or_else(|| t.strip_prefix("require "));
+        let rest = t
+            .strip_prefix("require_relative ")
+            .or_else(|| t.strip_prefix("require "));
         let Some(rest) = rest else { continue };
-        let Some(path) = quoted_token(rest) else { continue };
+        let Some(path) = quoted_token(rest) else {
+            continue;
+        };
         let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
         deps.push(Dep {
             name: name.to_string(),
@@ -149,7 +164,11 @@ fn python_deps(content: &str) -> Vec<Dep> {
             }
         }
     }
-    deps.extend(name_calls(content).into_iter().filter(|d| d.dep_type == "call"));
+    deps.extend(
+        name_calls(content)
+            .into_iter()
+            .filter(|d| d.dep_type == "call"),
+    );
     dedupe(deps)
 }
 
@@ -186,7 +205,11 @@ fn name_calls(content: &str) -> Vec<Dep> {
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
-            if j < bytes.len() && bytes[j] == b'(' && !PY_KEYWORDS.contains(&name) && !is_definition(content, start) {
+            if j < bytes.len()
+                && bytes[j] == b'('
+                && !PY_KEYWORDS.contains(&name)
+                && !is_definition(content, start)
+            {
                 deps.push(Dep {
                     name: name.to_string(),
                     dep_type: "call".into(),
@@ -219,7 +242,9 @@ fn import_names(clause: &str) -> Vec<String> {
         if let Some(end) = clause[start..].find('}') {
             for part in clause[start + 1..start + end].split(',') {
                 let part = part.trim();
-                if part.is_empty() { continue; }
+                if part.is_empty() {
+                    continue;
+                }
                 let name = part.split_whitespace().next().unwrap_or(part);
                 let name = name.split(" as ").next().unwrap_or(name).trim();
                 if !name.is_empty() && name != "*" {
@@ -228,7 +253,12 @@ fn import_names(clause: &str) -> Vec<String> {
             }
         }
     }
-    let head = clause.split('{').next().unwrap_or("").trim().trim_end_matches(',');
+    let head = clause
+        .split('{')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches(',');
     if !head.is_empty() && head != "*" && !head.starts_with("type ") {
         if let Some(name) = head.split_whitespace().next() {
             if name != "type" && name != "{" {
@@ -243,12 +273,22 @@ fn js_deps(content: &str) -> Vec<Dep> {
     let mut deps = name_calls(content);
     for line in content.lines() {
         let t = line.trim().trim_start_matches("export ");
-        let Some(rest) = t.strip_prefix("import ") else { continue };
-        let Some((clause, after)) = rest.split_once(" from ") else { continue };
-        let Some(path) = quoted_token(after) else { continue };
+        let Some(rest) = t.strip_prefix("import ") else {
+            continue;
+        };
+        let Some((clause, after)) = rest.split_once(" from ") else {
+            continue;
+        };
+        let Some(path) = quoted_token(after) else {
+            continue;
+        };
         let names = import_names(clause);
         let names = if names.is_empty() {
-            vec![path.rsplit(['/', '.']).find(|s| !s.is_empty() && *s != "ts" && *s != "js" && *s != "tsx" && *s != "jsx").unwrap_or(&path).to_string()]
+            vec![path
+                .rsplit(['/', '.'])
+                .find(|s| !s.is_empty() && *s != "ts" && *s != "js" && *s != "tsx" && *s != "jsx")
+                .unwrap_or(&path)
+                .to_string()]
         } else {
             names
         };
@@ -285,7 +325,10 @@ fn push_js_requires(content: &str, deps: &mut Vec<Dep>) {
                 if j < bytes.len() && bytes[j] == b'(' {
                     if let Some(dep) = require_arg(&content[j + 1..], &taint) {
                         if dep.dep_type == "import" {
-                            if let Some(bound) = cjs_binding(&content[..start], dep.module_path.as_deref().unwrap_or("")) {
+                            if let Some(bound) = cjs_binding(
+                                &content[..start],
+                                dep.module_path.as_deref().unwrap_or(""),
+                            ) {
                                 for name in bound {
                                     deps.push(Dep {
                                         name,
@@ -346,7 +389,11 @@ fn js_assign_paths(content: &str) -> std::collections::BTreeMap<String, String> 
     let mut simple = std::collections::BTreeMap::new();
     for line in content.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("const ").or_else(|| trimmed.strip_prefix("let ")).or_else(|| trimmed.strip_prefix("var ")) {
+        if let Some(rest) = trimmed
+            .strip_prefix("const ")
+            .or_else(|| trimmed.strip_prefix("let "))
+            .or_else(|| trimmed.strip_prefix("var "))
+        {
             if let Some((name, path)) = assign_string(rest) {
                 declared.insert(name, path);
                 continue;
@@ -385,7 +432,10 @@ fn split_ident(text: &str) -> Option<(String, &str)> {
     Some((text[..i].to_string(), &text[i..]))
 }
 
-fn require_arg(after_paren: &str, taint: &std::collections::BTreeMap<String, String>) -> Option<Dep> {
+fn require_arg(
+    after_paren: &str,
+    taint: &std::collections::BTreeMap<String, String>,
+) -> Option<Dep> {
     let s = after_paren.trim_start();
     if let Some(dep) = path_join_require(s) {
         return Some(dep);
@@ -421,7 +471,10 @@ fn require_arg(after_paren: &str, taint: &std::collections::BTreeMap<String, Str
         });
     }
     let (name, _) = split_ident(s)?;
-    if matches!(name.as_str(), "if" | "for" | "while" | "switch" | "function" | "return" | "new") {
+    if matches!(
+        name.as_str(),
+        "if" | "for" | "while" | "switch" | "function" | "return" | "new"
+    ) {
         return None;
     }
     if let Some(path) = taint.get(&name) {
@@ -441,7 +494,10 @@ fn require_arg(after_paren: &str, taint: &std::collections::BTreeMap<String, Str
 }
 
 fn module_stem(path: &str) -> String {
-    path.rsplit(['/', '.']).find(|s| !s.is_empty() && !matches!(*s, "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs")).unwrap_or(path).to_string()
+    path.rsplit(['/', '.'])
+        .find(|s| !s.is_empty() && !matches!(*s, "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs"))
+        .unwrap_or(path)
+        .to_string()
 }
 
 fn after_quoted(s: &str) -> Option<&str> {
@@ -463,7 +519,10 @@ fn conditional_require(s: &str) -> Option<Dep> {
     }
     let after = s[qmark + 1..].trim_start();
     let true_path = quoted_token(after)?;
-    let rest = after_quoted(after)?.trim_start().strip_prefix(':')?.trim_start();
+    let rest = after_quoted(after)?
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
     let false_path = quoted_token(rest)?;
     Some(Dep {
         name: format!("require(cond ? '{true_path}' : '{false_path}')"),
@@ -474,7 +533,11 @@ fn conditional_require(s: &str) -> Option<Dep> {
 }
 
 fn path_join_require(s: &str) -> Option<Dep> {
-    let rest = s.strip_prefix("path.join")?.trim_start().strip_prefix('(')?.trim_start();
+    let rest = s
+        .strip_prefix("path.join")?
+        .trim_start()
+        .strip_prefix('(')?
+        .trim_start();
     if !(rest.starts_with("__dirname") || rest.starts_with("__filename")) {
         return None;
     }
@@ -491,15 +554,29 @@ fn path_join_require(s: &str) -> Option<Dep> {
 fn cjs_binding(before: &str, _module: &str) -> Option<Vec<String>> {
     let line = before.rsplit('\n').next().unwrap_or(before);
     let line = line.trim();
-    let rest = line.strip_prefix("const ").or_else(|| line.strip_prefix("let ")).or_else(|| line.strip_prefix("var "))?;
+    let rest = line
+        .strip_prefix("const ")
+        .or_else(|| line.strip_prefix("let "))
+        .or_else(|| line.strip_prefix("var "))?;
     let rest = rest.trim_start();
     if let Some(inner) = rest.strip_prefix('{') {
         let inner = inner.split('}').next().unwrap_or("");
-        let names: Vec<String> = inner.split(',').filter_map(|part| {
-            let name = part.trim().split(':').next().unwrap_or("").trim();
-            if name.is_empty() { None } else { Some(name.to_string()) }
-        }).collect();
-        if names.is_empty() { None } else { Some(names) }
+        let names: Vec<String> = inner
+            .split(',')
+            .filter_map(|part| {
+                let name = part.trim().split(':').next().unwrap_or("").trim();
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(name.to_string())
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            None
+        } else {
+            Some(names)
+        }
     } else {
         let (name, _) = split_ident(rest)?;
         Some(vec![name])
@@ -550,7 +627,9 @@ fn go_deps(content: &str) -> Vec<Dep> {
 fn dedupe(deps: Vec<Dep>) -> Vec<Dep> {
     let mut out = Vec::new();
     for d in deps {
-        if out.iter().any(|e: &Dep| e.name == d.name && e.dep_type == d.dep_type && e.module_path == d.module_path) {
+        if out.iter().any(|e: &Dep| {
+            e.name == d.name && e.dep_type == d.dep_type && e.module_path == d.module_path
+        }) {
             continue;
         }
         out.push(d);
@@ -578,10 +657,18 @@ pub fn matches_relative_import(from_file: &str, code_file: &str, module_path: &s
     }
     let joined = parts.join("/");
     let code = code_file.replace('\\', "/");
-    let code_stem = code.rsplit('.').next().map(|ext| {
-        let known = matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py");
-        if known { code.trim_end_matches(&format!(".{ext}")).to_string() } else { code.clone() }
-    }).unwrap_or(code);
+    let code_stem = code
+        .rsplit('.')
+        .next()
+        .map(|ext| {
+            let known = matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py");
+            if known {
+                code.trim_end_matches(&format!(".{ext}")).to_string()
+            } else {
+                code.clone()
+            }
+        })
+        .unwrap_or(code);
     code_stem == joined
 }
 
@@ -630,12 +717,18 @@ pub fn is_test_name(name: &str, framework: &str) -> bool {
     let bare = name.rsplit('.').next().unwrap_or(name);
     match framework {
         "pytest" => bare.starts_with("test_") || bare.starts_with("Test"),
-        "jest" | "playwright" => matches!(bare, "describe" | "it" | "test") || bare.starts_with("test"),
+        "jest" | "playwright" => {
+            matches!(bare, "describe" | "it" | "test") || bare.starts_with("test")
+        }
         "go" => bare.starts_with("Test") || bare.starts_with("Benchmark"),
         "rust" => bare.starts_with("test_"),
-        "csharp_test" => bare.starts_with("Test") || bare.ends_with("Test") || bare.ends_with("Tests"),
+        "csharp_test" => {
+            bare.starts_with("Test") || bare.ends_with("Test") || bare.ends_with("Tests")
+        }
         "gtest" => true,
-        "junit" | "xctest" | "minitest" | "phpunit" | "dart_test" => bare.starts_with("test") || bare.starts_with("Test"),
+        "junit" | "xctest" | "minitest" | "phpunit" | "dart_test" => {
+            bare.starts_with("test") || bare.starts_with("Test")
+        }
         "rspec" => matches!(bare, "describe" | "it" | "context") || bare.starts_with("test"),
         _ => bare.to_ascii_lowercase().starts_with("test"),
     }

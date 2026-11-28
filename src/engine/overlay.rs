@@ -14,8 +14,21 @@ use crate::hash::sha256_hex;
 /// Tools that answer for a worktree. Writes that belong to the project (results, locks, jobs,
 /// captured issues) always go to the base snapshot.
 pub(crate) const OVERLAY_TOOLS: [&str; 15] = [
-    "analyze", "update", "diff_impact", "impact", "suggest_tests", "risk_map", "test_gaps", "triage", "stale_tests", "stats",
-    "churn", "ownership", "coupling", "history", "who_reviews",
+    "analyze",
+    "update",
+    "diff_impact",
+    "impact",
+    "suggest_tests",
+    "risk_map",
+    "test_gaps",
+    "triage",
+    "stale_tests",
+    "stats",
+    "churn",
+    "ownership",
+    "coupling",
+    "history",
+    "who_reviews",
 ];
 
 const BASE_FILE: &str = "base.txt";
@@ -86,7 +99,11 @@ pub fn linked_worktree(dir: &Path) -> Option<(PathBuf, PathBuf)> {
 fn private_index(wt: &Path, dir: &Path) -> Option<PathBuf> {
     let (root, dotgit) = find_dotgit(wt)?;
     let wt = PathBuf::from(display_path(wt));
-    let source = if dotgit.is_dir() { dotgit.join("index") } else { linked_dirs(&root, &dotgit)?.0.join("index") };
+    let source = if dotgit.is_dir() {
+        dotgit.join("index")
+    } else {
+        linked_dirs(&root, &dotgit)?.0.join("index")
+    };
     // git cannot open a verbatim (`\?\`) path: hand it the plain form.
     let dir = PathBuf::from(display_path(dir));
     let copy = dir.join(INDEX_FILE);
@@ -94,13 +111,19 @@ fn private_index(wt: &Path, dir: &Path) -> Option<PathBuf> {
     if source_stamp.is_empty() {
         return None;
     }
-    if copy.is_file() && fs::read_to_string(dir.join(INDEX_STAMP)).ok().as_deref() == Some(source_stamp.as_str()) {
+    if copy.is_file()
+        && fs::read_to_string(dir.join(INDEX_STAMP)).ok().as_deref() == Some(source_stamp.as_str())
+    {
         return Some(copy);
     }
     let tmp = dir.join(format!("{INDEX_FILE}.tmp"));
     fs::copy(&source, &tmp).ok()?;
     // Exit code 1 only means some files differ from the index; the copy is refreshed either way.
-    let _ = std::process::Command::new("git").args(["update-index", "-q", "--refresh"]).current_dir(&wt).env("GIT_INDEX_FILE", &tmp).output();
+    let _ = std::process::Command::new("git")
+        .args(["update-index", "-q", "--refresh"])
+        .current_dir(&wt)
+        .env("GIT_INDEX_FILE", &tmp)
+        .output();
     fs::rename(&tmp, &copy).ok()?;
     let _ = fs::write(dir.join(INDEX_STAMP), source_stamp);
     Some(copy)
@@ -113,8 +136,15 @@ pub(crate) fn display_path(p: &Path) -> String {
 }
 
 fn stamp(path: &Path) -> String {
-    let Ok(meta) = fs::metadata(path) else { return String::new() };
-    let nanos = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    let Ok(meta) = fs::metadata(path) else {
+        return String::new();
+    };
+    let nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{}:{nanos}", meta.len())
 }
 
@@ -127,7 +157,9 @@ fn error(message: String) -> Value {
 
 /// Overlay directories whose worktree no longer exists are removed.
 fn prune_overlays(base_dir: &Path) {
-    let Ok(entries) = fs::read_dir(base_dir.join("overlays")) else { return };
+    let Ok(entries) = fs::read_dir(base_dir.join("overlays")) else {
+        return;
+    };
     for entry in entries.flatten() {
         let dir = entry.path();
         let gone = match fs::read_to_string(dir.join(WORKTREE_FILE)) {
@@ -143,7 +175,13 @@ fn prune_overlays(base_dir: &Path) {
 /// `args` without `worktree_root`.
 fn without_worktree(args: &Value) -> Value {
     match args.as_object() {
-        Some(pairs) => Value::Object(pairs.iter().filter(|(k, _)| &**k != "worktree_root").cloned().collect()),
+        Some(pairs) => Value::Object(
+            pairs
+                .iter()
+                .filter(|(k, _)| &**k != "worktree_root")
+                .cloned()
+                .collect(),
+        ),
         None => args.clone(),
     }
 }
@@ -151,12 +189,22 @@ fn without_worktree(args: &Value) -> Value {
 impl Engine {
     /// The worktree a call answers for: `worktree_root`, else the one this process started in.
     /// `Err` is a one-line actionable error reply.
-    pub(super) fn overlay_target(&self, name: &str, args: &Value) -> Result<Option<PathBuf>, Value> {
+    pub(super) fn overlay_target(
+        &self,
+        name: &str,
+        args: &Value,
+    ) -> Result<Option<PathBuf>, Value> {
         if !OVERLAY_TOOLS.contains(&name) || self.shard_view.is_some() {
             return Ok(None);
         }
-        let given = args.get("worktree_root").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(|s| PathBuf::from(s.trim()));
-        let Some(raw) = given.or_else(|| self.default_worktree.clone()) else { return Ok(None) };
+        let given = args
+            .get("worktree_root")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| PathBuf::from(s.trim()));
+        let Some(raw) = given.or_else(|| self.default_worktree.clone()) else {
+            return Ok(None);
+        };
         let project = display_path(&self.project_dir);
         if !raw.is_absolute() {
             return Err(error(format!("worktree_root must be an absolute path, got '{}'. Pass the full path of your git worktree.", raw.display())));
@@ -183,7 +231,12 @@ impl Engine {
     }
 
     /// Run `name` on the overlay for `wt`, refreshed first.
-    pub(super) fn dispatch_overlay(&mut self, name: &str, args: &Value, wt: PathBuf) -> Result<Value, String> {
+    pub(super) fn dispatch_overlay(
+        &mut self,
+        name: &str,
+        args: &Value,
+        wt: PathBuf,
+    ) -> Result<Value, String> {
         self.store.reload()?;
         if !self.has_data() {
             let mut reply = Self::no_data();
@@ -196,11 +249,13 @@ impl Engine {
         let dir = base_dir.join("overlays").join(&key[..16]);
         let base_stamp = stamp(&self.store.snapshot_path());
         let recorded = fs::read_to_string(dir.join(BASE_FILE)).unwrap_or_default();
-        let fresh = recorded.lines().next() == Some(base_stamp.as_str()) && dir.join(crate::store::STORE_NAME).is_file();
+        let fresh = recorded.lines().next() == Some(base_stamp.as_str())
+            && dir.join(crate::store::STORE_NAME).is_file();
         let mut overlay = match self.overlays.remove(&wt) {
             Some(o) if fresh && name != "analyze" => o,
             _ => {
-                fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                fs::create_dir_all(&dir)
+                    .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
                 fs::write(dir.join(WORKTREE_FILE), display_path(&wt)).map_err(|e| e.to_string())?;
                 let mut o = Box::new(Engine::open(&wt, Some(&dir))?);
                 if !fresh || name == "analyze" {
@@ -209,7 +264,10 @@ impl Engine {
                     o.store.reindex_memory();
                     let mut base = base_stamp.clone();
                     for row in self.store.rows("file_hashes") {
-                        if let (Some(p), Some(h)) = (row.get("file_path").and_then(|v| v.as_str()), row.get("hash").and_then(|v| v.as_str())) {
+                        if let (Some(p), Some(h)) = (
+                            row.get("file_path").and_then(|v| v.as_str()),
+                            row.get("hash").and_then(|v| v.as_str()),
+                        ) {
                             let size = row.get("size").and_then(|v| v.as_i64()).unwrap_or(-1);
                             let ns = row.get("mtime_ns").and_then(|v| v.as_i64()).unwrap_or(0);
                             base.push_str(&format!("\n{p}\t{h}\t{size}\t{ns}"));
@@ -235,11 +293,18 @@ impl Engine {
         }
         // Files whose content is main's indexed content are read from main's checkout (already
         // read and cached there); a fresh worktree's first read of every file is slow.
-        let same = if fresh { same_by_hash(&overlay, &dir, &self.project_dir) } else { self.same_in_git(&wt, index.as_deref()) };
+        let same = if fresh {
+            same_by_hash(&overlay, &dir, &self.project_dir)
+        } else {
+            self.same_in_git(&wt, index.as_deref())
+        };
         if !fresh {
             overlay.known_same = same.clone();
         }
-        overlay.source_base = Some(Sources::new(&wt, Some((self.project_dir.clone(), std::sync::Arc::new(same)))));
+        overlay.source_base = Some(Sources::new(
+            &wt,
+            Some((self.project_dir.clone(), std::sync::Arc::new(same))),
+        ));
         let mut refreshed = overlay.update();
         overlay.known_same.clear();
         if refreshed.is_ok() && !overlay.store.snapshot_path().is_file() {
@@ -268,31 +333,79 @@ impl Engine {
     /// file still has the stamp the snapshot recorded. Empty when anything cannot be read.
     fn same_in_git(&self, wt: &Path, index: Option<&Path>) -> std::collections::HashSet<String> {
         let mut out = std::collections::HashSet::new();
-        let Some(head) = crate::store::meta_get(&self.store.doc, "analyzed_head").filter(|h| !h.is_empty() && !h.starts_with('-')) else { return out };
+        let Some(head) = crate::store::meta_get(&self.store.doc, "analyzed_head")
+            .filter(|h| !h.is_empty() && !h.starts_with('-'))
+        else {
+            return out;
+        };
         let main_git = self.git.fork();
         let mut wt_git = GitAnalyzer::new(wt.to_string_lossy().to_string());
         if let Some(index) = index {
             wt_git.set_runner(git::index_file_runner(index.to_path_buf()));
         }
-        let names = |raw: Result<String, git::GitError>| -> Option<std::collections::HashSet<String>> {
-            raw.ok().map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
-        };
+        let names =
+            |raw: Result<String, git::GitError>| -> Option<std::collections::HashSet<String>> {
+                raw.ok().map(|t| {
+                    t.lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect()
+                })
+            };
         let (tracked, main_changed, wt_changed) = std::thread::scope(|s| {
-            let tracked = s.spawn(|| main_git.run_args(&["ls-tree".into(), "-r".into(), "--name-only".into(), head.clone()]));
-            let main_changed = s.spawn(|| main_git.run_args(&["diff".into(), "--name-only".into(), "--relative".into(), "--no-renames".into(), head.clone()]));
-            let wt_changed = wt_git.run_args(&["diff".into(), "--name-only".into(), "--relative".into(), "--no-renames".into(), head.clone()]);
-            (tracked.join().ok().and_then(names), main_changed.join().ok().and_then(names), names(wt_changed))
+            let tracked = s.spawn(|| {
+                main_git.run_args(&[
+                    "ls-tree".into(),
+                    "-r".into(),
+                    "--name-only".into(),
+                    head.clone(),
+                ])
+            });
+            let main_changed = s.spawn(|| {
+                main_git.run_args(&[
+                    "diff".into(),
+                    "--name-only".into(),
+                    "--relative".into(),
+                    "--no-renames".into(),
+                    head.clone(),
+                ])
+            });
+            let wt_changed = wt_git.run_args(&[
+                "diff".into(),
+                "--name-only".into(),
+                "--relative".into(),
+                "--no-renames".into(),
+                head.clone(),
+            ]);
+            (
+                tracked.join().ok().and_then(names),
+                main_changed.join().ok().and_then(names),
+                names(wt_changed),
+            )
         });
-        let (Some(tracked), Some(main_changed), Some(wt_changed)) = (tracked, main_changed, wt_changed) else { return out };
+        let (Some(tracked), Some(main_changed), Some(wt_changed)) =
+            (tracked, main_changed, wt_changed)
+        else {
+            return out;
+        };
         for row in self.store.rows("file_hashes") {
-            let Some(path) = row.get("file_path").and_then(|v| v.as_str()) else { continue };
+            let Some(path) = row.get("file_path").and_then(|v| v.as_str()) else {
+                continue;
+            };
             if !tracked.contains(path) || main_changed.contains(path) || wt_changed.contains(path) {
                 continue;
             }
-            let Ok(meta) = fs::metadata(self.project_dir.join(path)) else { continue };
+            let Ok(meta) = fs::metadata(self.project_dir.join(path)) else {
+                continue;
+            };
             let size = row.get("size").and_then(|v| v.as_i64()).unwrap_or(-1);
             let mtime_ns = row.get("mtime_ns").and_then(|v| v.as_i64()).unwrap_or(0);
-            let disk_ns = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i64).unwrap_or(-1);
+            let disk_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as i64)
+                .unwrap_or(-1);
             if meta.len() as i64 == size && mtime_ns > 0 && disk_ns == mtime_ns {
                 out.insert(path.to_string());
             }
@@ -308,13 +421,27 @@ fn same_by_hash(overlay: &Engine, dir: &Path, main: &Path) -> std::collections::
     let mut out = std::collections::HashSet::new();
     for line in text.lines().skip(1) {
         let mut parts = line.split('\t');
-        let (Some(p), Some(h), Some(size), Some(ns)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        let (Some(p), Some(h), Some(size), Some(ns)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
         if overlay.store.hash_for_file(p) != h {
             continue;
         }
-        let Ok(meta) = fs::metadata(main.join(p)) else { continue };
-        let disk_ns = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i64).unwrap_or(-1);
-        if size.parse::<i64>().ok() == Some(meta.len() as i64) && ns.parse::<i64>().ok() == Some(disk_ns) && disk_ns > 0 {
+        let Ok(meta) = fs::metadata(main.join(p)) else {
+            continue;
+        };
+        let disk_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(-1);
+        if size.parse::<i64>().ok() == Some(meta.len() as i64)
+            && ns.parse::<i64>().ok() == Some(disk_ns)
+            && disk_ns > 0
+        {
             out.insert(p.to_string());
         }
     }
@@ -324,14 +451,23 @@ fn same_by_hash(overlay: &Engine, dir: &Path, main: &Path) -> std::collections::
 /// Files whose content in the worktree differs from main's snapshot: changed, added, deleted.
 fn overlay_files(overlay: &Engine, dir: &Path) -> usize {
     let text = fs::read_to_string(dir.join(BASE_FILE)).unwrap_or_default();
-    let base: HashMap<&str, &str> = text.lines().skip(1).filter_map(|l| {
-        let mut parts = l.split('\t');
-        Some((parts.next()?, parts.next()?))
-    }).collect();
+    let base: HashMap<&str, &str> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut parts = l.split('\t');
+            Some((parts.next()?, parts.next()?))
+        })
+        .collect();
     let mut seen = 0usize;
     let mut differ = 0usize;
     for row in overlay.store.rows("file_hashes") {
-        let (Some(p), Some(h)) = (row.get("file_path").and_then(|v| v.as_str()), row.get("hash").and_then(|v| v.as_str())) else { continue };
+        let (Some(p), Some(h)) = (
+            row.get("file_path").and_then(|v| v.as_str()),
+            row.get("hash").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
         match base.get(p) {
             Some(b) => {
                 seen += 1;

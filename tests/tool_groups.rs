@@ -9,8 +9,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 fn scratch() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let p = std::env::temp_dir().join(format!("chisel-groups-{t}-{}", N.fetch_add(1, Ordering::Relaxed)));
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!(
+        "chisel-groups-{t}-{}",
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
@@ -22,12 +28,19 @@ fn session(vars: &[(&str, &str)], requests: &[&str]) -> Vec<String> {
 
 fn server(dir: &std::path::Path, vars: &[(&str, &str)]) -> std::process::Child {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_chisel"));
-    cmd.args(["serve-mcp", "--project-dir"]).arg(dir).arg("--storage-dir").arg(dir.join("store"));
+    cmd.args(["serve-mcp", "--project-dir"])
+        .arg(dir)
+        .arg("--storage-dir")
+        .arg(dir.join("store"));
     cmd.env_remove("CHISEL_TOOLS").env_remove("CHISEL_DISABLE");
     for (k, v) in vars {
         cmd.env(k, v);
     }
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap()
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
 }
 
 /// As `session`, in a project directory that may hold an AGENTS.md.
@@ -52,11 +65,16 @@ fn session_in(dir: &std::path::Path, vars: &[(&str, &str)], requests: &[&str]) -
 /// `capabilities.tools.listChanged` against 0.18.0; 0.20.0 adds the `issues` group's tools.
 /// 0.23.0: `since` and `worktree_root` arguments, and descriptions that say when to call.
 /// 0.24.0: `auto_update_limit`, record_result's `message` and `platform`, stats' result lists.
-/// Next release: `project_dir` on five tools; analyze and job_status say a call waits at most 25 s.
+/// 0.25.0: `project_dir` on five tools; analyze and job_status say a call waits at most 25 s.
+/// 0.26.0: instructions lead with diff_impact; `waitSeconds`, `readOnlyHint` annotations,
+/// `worktree_root` on record_result, `branches` on coupling, job and result descriptions.
 fn release_output() -> Vec<String> {
     include_str!("fixtures/mcp/default.jsonl")
         .lines()
-        .map(|l| l.replace("@VERSION@", env!("CARGO_PKG_VERSION")).replace(r#""listChanged":false"#, r#""listChanged":true"#))
+        .map(|l| {
+            l.replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+                .replace(r#""listChanged":false"#, r#""listChanged":true"#)
+        })
         .collect()
 }
 
@@ -65,24 +83,42 @@ const LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
 
 fn names(list_line: &str) -> Vec<String> {
     let doc = json::parse(list_line).unwrap();
-    doc.get("result").and_then(|r| r.get("tools")).and_then(|t| t.as_array()).unwrap().iter().map(|t| t.get("name").and_then(|v| v.as_str()).unwrap().to_string()).collect()
+    doc.get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(|t| t.as_array())
+        .unwrap()
+        .iter()
+        .map(|t| t.get("name").and_then(|v| v.as_str()).unwrap().to_string())
+        .collect()
 }
 
 fn call(name: &str) -> String {
-    format!(r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"{name}","arguments":{{}}}}}}"#)
+    format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"{name}","arguments":{{}}}}}}"#
+    )
 }
 
 #[test]
 fn default_listing_and_instructions_are_unchanged() {
     let lines = session(&[], &[INIT, LIST]);
     let release = release_output();
-    assert_eq!(lines, release, "default initialize/tools/list differ from the last release");
+    assert_eq!(
+        lines, release,
+        "default initialize/tools/list differ from the last release"
+    );
     assert_eq!(names(&lines[1]).len(), 29);
     let init = json::parse(&lines[0]).unwrap();
-    let instructions = init.get("result").and_then(|r| r.get("instructions")).and_then(|v| v.as_str()).unwrap();
+    let instructions = init
+        .get("result")
+        .and_then(|r| r.get("instructions"))
+        .and_then(|v| v.as_str())
+        .unwrap();
     assert!(!instructions.contains("Tool groups"), "{instructions}");
     // Empty values are the same as unset.
-    let blank = session(&[("CHISEL_TOOLS", " "), ("CHISEL_DISABLE", "")], &[INIT, LIST]);
+    let blank = session(
+        &[("CHISEL_TOOLS", " "), ("CHISEL_DISABLE", "")],
+        &[INIT, LIST],
+    );
     assert_eq!(blank, lines);
 }
 
@@ -90,34 +126,64 @@ fn default_listing_and_instructions_are_unchanged() {
 fn allowlist_and_denylist_filter_by_group_and_by_tool() {
     let lines = session(&[("CHISEL_TOOLS", "Risk, churn")], &[INIT, LIST]);
     let got = names(&lines[1]);
-    for keep in ["analyze", "diff_impact", "suggest_tests", "stats", "risk_map", "triage", "churn"] {
+    for keep in [
+        "analyze",
+        "diff_impact",
+        "suggest_tests",
+        "stats",
+        "risk_map",
+        "triage",
+        "churn",
+    ] {
         assert!(got.iter().any(|n| n == keep), "{keep} missing: {got:?}");
     }
     for gone in ["ownership", "acquire_file_lock", "start_job"] {
         assert!(!got.iter().any(|n| n == gone), "{gone} listed: {got:?}");
     }
     let init = json::parse(&lines[0]).unwrap();
-    let instructions = init.get("result").and_then(|r| r.get("instructions")).and_then(|v| v.as_str()).unwrap();
+    let instructions = init
+        .get("result")
+        .and_then(|r| r.get("instructions"))
+        .and_then(|v| v.as_str())
+        .unwrap();
     assert!(instructions.ends_with("\nTool groups on: core, risk, history (only churn). Off: maintenance, locks, issues. Change them with a \"chisel: disable <groups>\" or \"chisel: tools <groups>\" line in the agent-tools block of AGENTS.md; CHISEL_TOOLS / CHISEL_DISABLE override it."), "{instructions}");
 
     let lines = session(&[("CHISEL_DISABLE", "locks,history,start_job")], &[LIST]);
     let got = names(&lines[0]);
     assert_eq!(got.len(), 29 - 6 - 5 - 1, "{got:?}");
-    assert!(got.iter().any(|n| n == "job_status") && !got.iter().any(|n| n == "start_job" || n == "check_locks" || n == "who_reviews"));
+    assert!(
+        got.iter().any(|n| n == "job_status")
+            && !got
+                .iter()
+                .any(|n| n == "start_job" || n == "check_locks" || n == "who_reviews")
+    );
 
-    let lines = session(&[("CHISEL_TOOLS", "all"), ("CHISEL_DISABLE", "locks")], &[LIST]);
+    let lines = session(
+        &[("CHISEL_TOOLS", "all"), ("CHISEL_DISABLE", "locks")],
+        &[LIST],
+    );
     assert_eq!(names(&lines[0]).len(), 23);
 }
 
 #[test]
 fn a_disabled_tool_says_how_to_turn_it_back_on() {
-    let lines = session(&[("CHISEL_DISABLE", "locks")], &[call("acquire_file_lock").as_str(), call("stats").as_str()]);
+    let lines = session(
+        &[("CHISEL_DISABLE", "locks")],
+        &[call("acquire_file_lock").as_str(), call("stats").as_str()],
+    );
     let doc = json::parse(&lines[0]).unwrap();
     let result = doc.get("result").unwrap();
     assert_eq!(result.get("isError").and_then(|v| v.as_bool()), Some(true));
-    let text = result.get("content").and_then(|c| c.as_array()).unwrap()[0].get("text").and_then(|v| v.as_str()).unwrap();
+    let text = result.get("content").and_then(|c| c.as_array()).unwrap()[0]
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap();
     assert_eq!(text, "tool \"acquire_file_lock\" is disabled (group \"locks\") by CHISEL_DISABLE; remove \"locks\" from it to enable");
-    assert!(lines[1].contains("Tool groups on: core, risk, history, maintenance, issues. Off: locks."), "stats does not report groups: {}", lines[1]);
+    assert!(
+        lines[1].contains("Tool groups on: core, risk, history, maintenance, issues. Off: locks."),
+        "stats does not report groups: {}",
+        lines[1]
+    );
 }
 
 /// Exit code and stderr of `serve-mcp` started with one variable set.
@@ -132,7 +198,10 @@ fn startup(var: &str, value: &str) -> (Option<i32>, String) {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 #[test]
@@ -149,15 +218,28 @@ fn core_cannot_be_disabled() {
         let (code, err) = startup("CHISEL_DISABLE", name);
         assert_eq!(code, Some(2), "{name}: {err}");
         assert_eq!(err.lines().count(), 1, "{err}");
-        assert!(err.contains("group \"core\" is always on and cannot be disabled"), "{err}");
+        assert!(
+            err.contains("group \"core\" is always on and cannot be disabled"),
+            "{err}"
+        );
     }
     // An allowlist without core still exposes core.
     let lines = session(&[("CHISEL_TOOLS", "locks")], &[LIST]);
     let got = names(&lines[0]);
-    for core in ["analyze", "update", "diff_impact", "impact", "suggest_tests", "record_result", "stats"] {
+    for core in [
+        "analyze",
+        "update",
+        "diff_impact",
+        "impact",
+        "suggest_tests",
+        "record_result",
+        "stats",
+        "job_status",
+        "cancel_job",
+    ] {
         assert!(got.iter().any(|n| n == core), "{core} missing: {got:?}");
     }
-    assert_eq!(got.len(), 7 + 6);
+    assert_eq!(got.len(), 9 + 6);
 }
 
 fn project_with(agents_md: &str) -> PathBuf {
@@ -168,12 +250,20 @@ fn project_with(agents_md: &str) -> PathBuf {
 
 fn instructions(init_line: &str) -> String {
     let doc = json::parse(init_line).unwrap();
-    doc.get("result").and_then(|r| r.get("instructions")).and_then(|v| v.as_str()).unwrap().to_string()
+    doc.get("result")
+        .and_then(|r| r.get("instructions"))
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string()
 }
 
 fn list_changed(init_line: &str) -> Option<bool> {
     let doc = json::parse(init_line).unwrap();
-    doc.get("result").and_then(|r| r.get("capabilities")).and_then(|c| c.get("tools")).and_then(|t| t.get("listChanged")).and_then(|v| v.as_bool())
+    doc.get("result")
+        .and_then(|r| r.get("capabilities"))
+        .and_then(|c| c.get("tools"))
+        .and_then(|t| t.get("listChanged"))
+        .and_then(|v| v.as_bool())
 }
 
 const BLOCK: &str = "# Project\n\n```agent-tools\n# one agent; CoordinationHub owns leases\ntrammel: disable locks, notes\nchisel: disable locks history\ncoordinationhub: tools core, locks, tasks\n```\n";
@@ -195,24 +285,47 @@ fn env_vars_override_the_file_key_by_key() {
     // CHISEL_DISABLE replaces the file's disable line; the file's tools line still applies.
     let lines = session_in(&dir, &[("CHISEL_DISABLE", "triage")], &[LIST]);
     let got = names(&lines[0]);
-    assert!(got.iter().any(|n| n == "risk_map"), "file disable line should be overridden: {got:?}");
-    assert!(!got.iter().any(|n| n == "triage" || n == "churn" || n == "check_locks"), "{got:?}");
+    assert!(
+        got.iter().any(|n| n == "risk_map"),
+        "file disable line should be overridden: {got:?}"
+    );
+    assert!(
+        !got.iter()
+            .any(|n| n == "triage" || n == "churn" || n == "check_locks"),
+        "{got:?}"
+    );
     // CHISEL_TOOLS replaces the file's tools line; the file's disable line still applies.
     let lines = session_in(&dir, &[("CHISEL_TOOLS", "history")], &[LIST]);
     let got = names(&lines[0]);
-    assert!(got.iter().any(|n| n == "churn") && !got.iter().any(|n| n == "risk_map" || n == "triage"), "{got:?}");
+    assert!(
+        got.iter().any(|n| n == "churn") && !got.iter().any(|n| n == "risk_map" || n == "triage"),
+        "{got:?}"
+    );
 }
 
 #[test]
 fn file_errors_are_warnings_and_never_stop_the_server() {
     let dir = project_with("```agent-tools\nchisel: disable lokcs\nchisel: disable core\n```\n");
     let lines = session_in(&dir, &[], &[INIT, LIST, call("stats").as_str()]);
-    assert_eq!(names(&lines[1]).len(), 29, "bad lines must leave the default");
+    assert_eq!(
+        names(&lines[1]).len(),
+        29,
+        "bad lines must leave the default"
+    );
     let text = instructions(&lines[0]);
     assert!(text.contains("\nAGENTS.md agent-tools: unknown group \"lokcs\" for chisel; groups: core, risk, history, maintenance, locks, issues\n"), "{text}");
     assert!(text.contains("AGENTS.md agent-tools: group \"core\" is always on and cannot be disabled (\"core\") for chisel"), "{text}");
-    assert!(text.lines().last().unwrap().starts_with("Tool groups on: core, risk, history, maintenance, locks, issues. Off: none."), "{text}");
-    assert!(lines[2].contains("tool_groups_warnings") && lines[2].contains("lokcs"), "{}", lines[2]);
+    assert!(
+        text.lines().last().unwrap().starts_with(
+            "Tool groups on: core, risk, history, maintenance, locks, issues. Off: none."
+        ),
+        "{text}"
+    );
+    assert!(
+        lines[2].contains("tool_groups_warnings") && lines[2].contains("lokcs"),
+        "{}",
+        lines[2]
+    );
 }
 
 #[test]
@@ -243,12 +356,23 @@ fn editing_the_block_mid_session_notifies_and_applies() {
     };
     send(LIST);
     assert_eq!(names(&read()).len(), 29);
-    std::fs::write(dir.join("AGENTS.md"), "```agent-tools\nchisel: disable locks\n```\n").unwrap();
+    std::fs::write(
+        dir.join("AGENTS.md"),
+        "```agent-tools\nchisel: disable locks\n```\n",
+    )
+    .unwrap();
     send(LIST);
-    assert_eq!(read(), r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#);
+    assert_eq!(
+        read(),
+        r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
+    );
     assert_eq!(names(&read()).len(), 23);
     // A change that leaves the tool set alone sends no notification.
-    std::fs::write(dir.join("AGENTS.md"), "```agent-tools\n# still only locks off\nchisel: disable locks\n```\n").unwrap();
+    std::fs::write(
+        dir.join("AGENTS.md"),
+        "```agent-tools\n# still only locks off\nchisel: disable locks\n```\n",
+    )
+    .unwrap();
     send(LIST);
     assert_eq!(names(&read()).len(), 23);
     drop(stdin);
@@ -259,8 +383,14 @@ fn editing_the_block_mid_session_notifies_and_applies() {
 fn examples_in_this_repos_docs_switch_nothing() {
     // AGENTS.md and README show agent-tools blocks inside ````markdown fences: text, not config.
     for doc in [include_str!("../AGENTS.md"), include_str!("../README.md")] {
-        assert!(doc.contains("```agent-tools"), "the docs should carry an example");
-        assert_eq!(chisel::tool_groups::parse_agents_md(doc), chisel::tool_groups::AgentLines::default());
+        assert!(
+            doc.contains("```agent-tools"),
+            "the docs should carry an example"
+        );
+        assert_eq!(
+            chisel::tool_groups::parse_agents_md(doc),
+            chisel::tool_groups::AgentLines::default()
+        );
     }
     let dir = project_with(include_str!("../AGENTS.md"));
     assert_eq!(session_in(&dir, &[], &[INIT, LIST]), release_output());
@@ -275,8 +405,19 @@ fn always_run_lines_are_rules_and_a_bad_one_is_a_warning() {
     assert_eq!(lines.always_run.len(), 1, "{lines:?}");
     let rule = &lines.always_run[0];
     assert_eq!(rule.paths, vec!["crates/a/src/**", "scripts/*.py"]);
-    assert_eq!(rule.tests, vec!["crates/a/tests/guard.rs", "crates/a/tests/x.rs:named"]);
-    assert_eq!(lines.disable.as_deref(), Some("locks"), "other keys still read");
+    assert_eq!(
+        rule.tests,
+        vec!["crates/a/tests/guard.rs", "crates/a/tests/x.rs:named"]
+    );
+    assert_eq!(
+        lines.disable.as_deref(),
+        Some("locks"),
+        "other keys still read"
+    );
     assert_eq!(lines.warnings.len(), 1, "{:?}", lines.warnings);
-    assert!(lines.warnings[0].contains("always-run needs \"<paths> -> <tests>\""), "{:?}", lines.warnings);
+    assert!(
+        lines.warnings[0].contains("always-run needs \"<paths> -> <tests>\""),
+        "{:?}",
+        lines.warnings
+    );
 }

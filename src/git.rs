@@ -9,7 +9,9 @@ use std::sync::Arc;
 pub fn index_file_runner(index: std::path::PathBuf) -> GitRunner {
     Arc::new(move |repo, args| {
         let mut cmd = Command::new("git");
-        cmd.args(args).current_dir(repo).env("GIT_INDEX_FILE", &index);
+        cmd.args(args)
+            .current_dir(repo)
+            .env("GIT_INDEX_FILE", &index);
         cmd.output()
     })
 }
@@ -74,7 +76,10 @@ pub struct GitAnalyzer {
 
 impl GitAnalyzer {
     pub fn new(repo_dir: impl Into<String>) -> Self {
-        Self { repo_dir: repo_dir.into(), runner: real_git_runner() }
+        Self {
+            repo_dir: repo_dir.into(),
+            runner: real_git_runner(),
+        }
     }
 
     pub fn set_runner(&mut self, runner: GitRunner) {
@@ -82,11 +87,15 @@ impl GitAnalyzer {
     }
 
     pub fn fork(&self) -> GitAnalyzer {
-        GitAnalyzer { repo_dir: self.repo_dir.clone(), runner: Arc::clone(&self.runner) }
+        GitAnalyzer {
+            repo_dir: self.repo_dir.clone(),
+            runner: Arc::clone(&self.runner),
+        }
     }
 
     fn run(&self, args: &[&str]) -> Result<String, GitError> {
-        let output = (self.runner)(&self.repo_dir, args).map_err(|e| GitError(format!("git {} failed: {e}", args.join(" "))))?;
+        let output = (self.runner)(&self.repo_dir, args)
+            .map_err(|e| GitError(format!("git {} failed: {e}", args.join(" "))))?;
         finish(args, output)
     }
 
@@ -96,7 +105,11 @@ impl GitAnalyzer {
 
     pub fn parse_log_since(&self, since: Option<&str>) -> Result<Vec<Commit>, GitError> {
         let since_arg;
-        let mut args = vec!["log", "--format=COMMIT_START%n%H|%an|%ae|%aI|%s", "--numstat"];
+        let mut args = vec![
+            "log",
+            "--format=COMMIT_START%n%H|%an|%ae|%aI|%s",
+            "--numstat",
+        ];
         if let Some(since) = since {
             if !since.is_empty() {
                 since_arg = format!("--since={since}");
@@ -108,7 +121,10 @@ impl GitAnalyzer {
     }
 
     pub fn current_branch(&self) -> Result<String, GitError> {
-        Ok(self.run(&["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string())
+        Ok(self
+            .run(&["rev-parse", "--abbrev-ref", "HEAD"])?
+            .trim()
+            .to_string())
     }
 
     pub fn head_sha(&self) -> Result<String, GitError> {
@@ -119,13 +135,22 @@ impl GitAnalyzer {
         if name.starts_with('-') {
             return false;
         }
-        self.run(&["rev-parse", "--verify", "--end-of-options", name]).is_ok()
+        self.run(&["rev-parse", "--verify", "--end-of-options", name])
+            .is_ok()
     }
 
     /// The full sha a ref names.
     pub fn rev_parse(&self, r: &str) -> Result<String, GitError> {
         guard_ref(r)?;
-        Ok(self.run(&["rev-parse", "--verify", "--end-of-options", &format!("{r}^{{commit}}")])?.trim().to_string())
+        Ok(self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{r}^{{commit}}"),
+            ])?
+            .trim()
+            .to_string())
     }
 
     /// Whether `ancestor` is `descendant` or one of its ancestors.
@@ -133,34 +158,64 @@ impl GitAnalyzer {
         if guard_ref(ancestor).is_err() || guard_ref(descendant).is_err() {
             return false;
         }
-        ancestor == descendant || self.run(&["merge-base", "--is-ancestor", ancestor, descendant]).is_ok()
+        ancestor == descendant
+            || self
+                .run(&["merge-base", "--is-ancestor", ancestor, descendant])
+                .is_ok()
     }
 
     pub fn merge_base(&self, base: &str) -> Result<String, GitError> {
         guard_ref(base)?;
-        Ok(self.run(&["merge-base", "HEAD", "--end-of-options", base])?.trim().to_string())
+        Ok(self
+            .run(&["merge-base", "HEAD", "--end-of-options", base])?
+            .trim()
+            .to_string())
     }
 
     pub fn parse_log_range(&self, range: &str) -> Result<Vec<Commit>, GitError> {
         guard_ref(range)?;
-        let raw = self.run(&["log", "--format=COMMIT_START%n%H|%an|%ae|%aI|%s", "--numstat", "--end-of-options", range])?;
+        let raw = self.run(&[
+            "log",
+            "--format=COMMIT_START%n%H|%an|%ae|%aI|%s",
+            "--numstat",
+            "--end-of-options",
+            range,
+        ])?;
         Ok(parse_log_output(&raw))
     }
 
     pub fn changed_files(&self, r#ref: &str) -> Result<Vec<String>, GitError> {
         guard_ref(r#ref)?;
-        let raw = self.run(&["diff", "--name-only", "--relative", "--end-of-options", r#ref])?;
-        Ok(raw.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        let raw = self.run(&[
+            "diff",
+            "--name-only",
+            "--relative",
+            "--end-of-options",
+            r#ref,
+        ])?;
+        Ok(raw
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect())
     }
 
     pub fn untracked(&self) -> Result<Vec<String>, GitError> {
         let raw = self.run(&["ls-files", "--others", "--exclude-standard"])?;
-        Ok(raw.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        Ok(raw
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect())
     }
 
     pub fn ls_code_candidates(&self) -> Result<Vec<String>, GitError> {
         let raw = self.run(&["ls-files", "--cached", "--others", "--exclude-standard"])?;
-        Ok(raw.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        Ok(raw
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect())
     }
 
     pub fn changed_functions(&self, file: &str, r#ref: &str) -> Result<Vec<String>, GitError> {
@@ -170,16 +225,41 @@ impl GitAnalyzer {
     }
 
     /// `changed_functions` for every file that differs from `ref`, from one `git diff`.
-    pub fn changed_functions_all(&self, r#ref: &str) -> Result<BTreeMap<String, Vec<String>>, GitError> {
+    pub fn changed_functions_all(
+        &self,
+        r#ref: &str,
+    ) -> Result<BTreeMap<String, Vec<String>>, GitError> {
         guard_ref(r#ref)?;
-        let raw = self.run(&["diff", "-U0", "--relative", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", r#ref])?;
-        Ok(split_diff_by_file(&raw).into_iter().map(|(path, section)| (path, parse_diff_functions(&section))).collect())
+        let raw = self.run(&[
+            "diff",
+            "-U0",
+            "--relative",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--end-of-options",
+            r#ref,
+        ])?;
+        Ok(split_diff_by_file(&raw)
+            .into_iter()
+            .map(|(path, section)| (path, parse_diff_functions(&section)))
+            .collect())
     }
 
     /// The `-U0` diff against `ref`, split per file, for mapping hunks to the snapshot's units.
     pub fn changed_sections(&self, r#ref: &str) -> Result<BTreeMap<String, String>, GitError> {
         guard_ref(r#ref)?;
-        let raw = self.run(&["diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", r#ref])?;
+        let raw = self.run(&[
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--end-of-options",
+            r#ref,
+        ])?;
         Ok(split_diff_by_file(&raw).into_iter().collect())
     }
 
@@ -206,7 +286,10 @@ impl GitAnalyzer {
     }
 
     pub fn toplevel(&self) -> Result<String, GitError> {
-        Ok(self.run(&["rev-parse", "--show-toplevel"])?.trim().to_string())
+        Ok(self
+            .run(&["rev-parse", "--show-toplevel"])?
+            .trim()
+            .to_string())
     }
 }
 
@@ -224,7 +307,9 @@ fn finish(args: &[&str], output: Output) -> Result<String, GitError> {
 }
 
 pub(crate) fn utc_z(date: &str) -> String {
-    date.strip_suffix("+00:00").map(|prefix| format!("{prefix}Z")).unwrap_or_else(|| date.to_string())
+    date.strip_suffix("+00:00")
+        .map(|prefix| format!("{prefix}Z"))
+        .unwrap_or_else(|| date.to_string())
 }
 
 /// Commits from `--format=COMMIT_START%n%H|%an|%ae|%aI|%s` output with `--numstat` or a patch
@@ -279,19 +364,33 @@ pub fn parse_log_output(raw: &str) -> Vec<Commit> {
             let file_parts: Vec<&str> = line.split('\t').collect();
             if file_parts.len() == 3 {
                 let (ins, del, path) = (file_parts[0], file_parts[1], file_parts[2]);
-                let ins_ok = ins == "-" || (!ins.is_empty() && ins.chars().all(|c| c.is_ascii_digit()));
-                let del_ok = del == "-" || (!del.is_empty() && del.chars().all(|c| c.is_ascii_digit()));
+                let ins_ok =
+                    ins == "-" || (!ins.is_empty() && ins.chars().all(|c| c.is_ascii_digit()));
+                let del_ok =
+                    del == "-" || (!del.is_empty() && del.chars().all(|c| c.is_ascii_digit()));
                 if ins_ok && del_ok {
                     commit.files.push(GitFile {
                         path: path.into(),
-                        insertions: if ins == "-" { 0 } else { ins.parse().unwrap_or(0) },
-                        deletions: if del == "-" { 0 } else { del.parse().unwrap_or(0) },
+                        insertions: if ins == "-" {
+                            0
+                        } else {
+                            ins.parse().unwrap_or(0)
+                        },
+                        deletions: if del == "-" {
+                            0
+                        } else {
+                            del.parse().unwrap_or(0)
+                        },
                     });
                 }
             }
         }
         if diff_ins > 0 || diff_del > 0 {
-            commit.files.push(GitFile { path: String::new(), insertions: diff_ins, deletions: diff_del });
+            commit.files.push(GitFile {
+                path: String::new(),
+                insertions: diff_ins,
+                deletions: diff_del,
+            });
         }
         commits.push(commit);
     }
@@ -314,10 +413,21 @@ pub fn split_diff_by_file(raw: &str) -> Vec<(String, String)> {
     for line in raw.split('\n') {
         if line.starts_with("diff --git ") {
             flush(&mut section, &mut old_path, &mut new_path);
-        } else if let Some(rest) = line.strip_prefix("--- ").filter(|_| old_path.is_none() && new_path.is_none()) {
-            old_path = (rest != "/dev/null").then(|| crate::history::unquote(rest).trim_start_matches("a/").to_string());
+        } else if let Some(rest) = line
+            .strip_prefix("--- ")
+            .filter(|_| old_path.is_none() && new_path.is_none())
+        {
+            old_path = (rest != "/dev/null").then(|| {
+                crate::history::unquote(rest)
+                    .trim_start_matches("a/")
+                    .to_string()
+            });
         } else if let Some(rest) = line.strip_prefix("+++ ").filter(|_| new_path.is_none()) {
-            new_path = (rest != "/dev/null").then(|| crate::history::unquote(rest).trim_start_matches("b/").to_string());
+            new_path = (rest != "/dev/null").then(|| {
+                crate::history::unquote(rest)
+                    .trim_start_matches("b/")
+                    .to_string()
+            });
         }
         section.push_str(line);
         section.push('\n');
@@ -334,7 +444,11 @@ pub fn defined_on_changed_lines(raw: &str) -> Vec<String> {
         if line.starts_with("+++") || line.starts_with("---") {
             continue;
         }
-        if let Some(name) = line.strip_prefix('+').or_else(|| line.strip_prefix('-')).and_then(defined_name) {
+        if let Some(name) = line
+            .strip_prefix('+')
+            .or_else(|| line.strip_prefix('-'))
+            .and_then(defined_name)
+        {
             if !functions.contains(&name) {
                 functions.push(name);
             }
@@ -358,7 +472,9 @@ pub fn parse_diff_functions(raw: &str) -> Vec<String> {
                 continue;
             }
         }
-        let Some(rest) = line.strip_prefix("@@") else { continue };
+        let Some(rest) = line.strip_prefix("@@") else {
+            continue;
+        };
         let Some(idx) = rest.find("@@") else { continue };
         let context = rest[idx + 2..].trim();
         if context.is_empty() {
@@ -376,12 +492,17 @@ pub fn parse_diff_functions(raw: &str) -> Vec<String> {
 /// The name a line defines, when the line itself starts a function definition
 /// (`pub async fn x(`, `def x(`, `func (r *T) X(`, `export function x(`). Calls never match.
 fn defined_name(line: &str) -> Option<String> {
-    const MODIFIERS: [&str; 10] = ["pub", "async", "export", "default", "static", "unsafe", "const", "private", "public", "extern"];
+    const MODIFIERS: [&str; 10] = [
+        "pub", "async", "export", "default", "static", "unsafe", "const", "private", "public",
+        "extern",
+    ];
     let mut rest = line.trim_start();
     loop {
         let word_end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         let word = &rest[..word_end];
-        let modifier = MODIFIERS.contains(&word) || (word.starts_with("pub(") && word.ends_with(')')) || (word.len() > 1 && word.starts_with('"') && word.ends_with('"'));
+        let modifier = MODIFIERS.contains(&word)
+            || (word.starts_with("pub(") && word.ends_with(')'))
+            || (word.len() > 1 && word.starts_with('"') && word.ends_with('"'));
         rest = rest[word_end..].trim_start();
         if modifier {
             continue;
@@ -395,15 +516,34 @@ fn defined_name(line: &str) -> Option<String> {
         // Go method receiver `(r *T)` comes before the name.
         rest = rest[rest.find(')')? + 1..].trim_start();
     }
-    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-    if name.is_empty() { None } else { Some(name) }
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 pub fn func_name_from_context(context: &str) -> Option<String> {
-    for key in ["async def ", "def ", "func ", "fn ", "fun ", "function ", "async function "] {
+    for key in [
+        "async def ",
+        "def ",
+        "func ",
+        "fn ",
+        "fun ",
+        "function ",
+        "async function ",
+    ] {
         if let Some(i) = context.find(key) {
             let rest = &context[i + key.len()..];
-            let name: String = rest.chars().skip_while(|c| *c == '(' || c.is_whitespace()).take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let name: String = rest
+                .chars()
+                .skip_while(|c| *c == '(' || c.is_whitespace())
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
             if !name.is_empty() {
                 return Some(name);
             }
@@ -414,7 +554,11 @@ pub fn func_name_from_context(context: &str) -> Option<String> {
     let head = context[..paren].trim();
     let name = head.split_whitespace().next_back()?;
     let name = name.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-    if name.is_empty() { None } else { Some(name.to_string()) }
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
 }
 
 pub fn parse_blame(raw: &str) -> Vec<BlameBlock> {
@@ -504,15 +648,33 @@ pub struct WorkTree {
 pub fn worktree_tree(project: &std::path::Path, exclude: &[String]) -> Option<WorkTree> {
     let git = |index: Option<&std::path::Path>, args: &[&str]| -> Option<String> {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(project).args(["-c", "core.splitIndex=false"]).args(args).env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.arg("-C")
+            .arg(project)
+            .args(["-c", "core.splitIndex=false"])
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         if let Some(index) = index {
             cmd.env("GIT_INDEX_FILE", index);
         }
         let out = cmd.output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
     let is_id = |s: &str| s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    let found = git(None, &["rev-parse", "--git-path", "index", "--verify", "HEAD^{tree}"])?;
+    let found = git(
+        None,
+        &[
+            "rev-parse",
+            "--git-path",
+            "index",
+            "--verify",
+            "HEAD^{tree}",
+        ],
+    )?;
     let mut lines = found.lines();
     let (index_path, head_tree) = (lines.next()?.trim(), lines.next()?.trim().to_string());
     if !is_id(&head_tree) {
@@ -520,10 +682,18 @@ pub fn worktree_tree(project: &std::path::Path, exclude: &[String]) -> Option<Wo
     }
     let real_index = {
         let p = std::path::PathBuf::from(index_path);
-        if p.is_absolute() { p } else { project.join(p) }
+        if p.is_absolute() {
+            p
+        } else {
+            project.join(p)
+        }
     };
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("chisel-tree-{}-{nanos}.index", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp =
+        std::env::temp_dir().join(format!("chisel-tree-{}-{nanos}.index", std::process::id()));
     let result = (|| {
         if std::fs::copy(&real_index, &tmp).is_err() {
             git(Some(&tmp), &["read-tree", "HEAD"])?;
@@ -531,12 +701,24 @@ pub fn worktree_tree(project: &std::path::Path, exclude: &[String]) -> Option<Wo
         // Exclude as `**/<path>/**` (glob). git refuses an `add` whose pathspec names an
         // ignored path literally (`.chisel/` is usually in .gitignore), and a leading `**/` is
         // the one form it accepts whether or not the path is ignored, with no extra git call.
-        let mut args: Vec<String> = ["add", "-A", "--", ":/"].iter().map(|s| s.to_string()).collect();
-        args.extend(exclude.iter().map(|e| e.trim_matches('/')).filter(|e| !e.is_empty()).map(|e| format!(":(exclude,glob)**/{e}/**")));
+        let mut args: Vec<String> = ["add", "-A", "--", ":/"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        args.extend(
+            exclude
+                .iter()
+                .map(|e| e.trim_matches('/'))
+                .filter(|e| !e.is_empty())
+                .map(|e| format!(":(exclude,glob)**/{e}/**")),
+        );
         let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         git(Some(&tmp), &refs)?;
         let tree = git(Some(&tmp), &["write-tree"])?;
-        is_id(&tree).then(|| WorkTree { dirty: tree != head_tree, tree })
+        is_id(&tree).then(|| WorkTree {
+            dirty: tree != head_tree,
+            tree,
+        })
     })();
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(tmp.with_extension("index.lock"));
@@ -557,7 +739,11 @@ pub fn head_commit_fast(project: &std::path::Path) -> Option<String> {
             let text = std::fs::read_to_string(&dot).ok()?;
             let target = text.trim().strip_prefix("gitdir:")?.trim();
             let path = std::path::PathBuf::from(target);
-            break if path.is_absolute() { path } else { dir.join(path) };
+            break if path.is_absolute() {
+                path
+            } else {
+                dir.join(path)
+            };
         }
         dir = dir.parent()?.to_path_buf();
     };
@@ -567,10 +753,16 @@ pub fn head_commit_fast(project: &std::path::Path) -> Option<String> {
     let Some(reference) = head.strip_prefix("ref:").map(str::trim) else {
         return is_sha(head).then(|| head.to_string());
     };
-    let common = std::fs::read_to_string(gitdir.join("commondir")).ok().map(|c| {
-        let p = std::path::PathBuf::from(c.trim());
-        if p.is_absolute() { p } else { gitdir.join(p) }
-    });
+    let common = std::fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .map(|c| {
+            let p = std::path::PathBuf::from(c.trim());
+            if p.is_absolute() {
+                p
+            } else {
+                gitdir.join(p)
+            }
+        });
     for base in [Some(gitdir.clone()), common].into_iter().flatten() {
         if let Ok(text) = std::fs::read_to_string(base.join(reference)) {
             let sha = text.trim().to_string();
@@ -644,7 +836,13 @@ mod tests {
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].date, "2024-01-01T00:00:00Z");
         assert_eq!(commits[0].message, "subject with COMMIT_START inside");
-        assert_eq!((commits[0].files[0].insertions, commits[0].files[0].deletions), (2, 2));
+        assert_eq!(
+            (
+                commits[0].files[0].insertions,
+                commits[0].files[0].deletions
+            ),
+            (2, 2)
+        );
         assert!(commits[1].files.is_empty());
     }
 
@@ -683,6 +881,9 @@ mod tests {
     #[test]
     fn definition_keywords_across_languages() {
         let raw = "@@ -1 +1 @@\n+func (r *Repo) Load() error {\n+    def method(self):\n+export default function render() {\n+extern \"C\" fn ffi() {}\n+// this function does nothing\n+x = fn(1)\n";
-        assert_eq!(parse_diff_functions(raw), vec!["Load", "method", "render", "ffi"]);
+        assert_eq!(
+            parse_diff_functions(raw),
+            vec!["Load", "method", "render", "ffi"]
+        );
     }
 }

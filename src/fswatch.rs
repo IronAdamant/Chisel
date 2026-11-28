@@ -10,29 +10,59 @@ use std::time::Duration;
 
 pub fn backend_name() -> &'static str {
     #[cfg(target_os = "linux")]
-    { "inotify" }
+    {
+        "inotify"
+    }
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    { "kqueue" }
+    {
+        "kqueue"
+    }
     #[cfg(target_os = "windows")]
-    { "readdirectorychanges" }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "windows")))]
-    { "poll" }
+    {
+        "readdirectorychanges"
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "windows"
+    )))]
+    {
+        "poll"
+    }
 }
 
 pub fn wait_for_change(root: &Path, timeout: Duration) -> io::Result<bool> {
     #[cfg(target_os = "linux")]
-    { wait_inotify(root, timeout) }
+    {
+        wait_inotify(root, timeout)
+    }
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    { wait_kqueue(root, timeout) }
+    {
+        wait_kqueue(root, timeout)
+    }
     #[cfg(target_os = "windows")]
-    { wait_windows(root, timeout) }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "windows")))]
-    { let _ = (root, timeout); Ok(false) }
+    {
+        wait_windows(root, timeout)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "windows"
+    )))]
+    {
+        let _ = (root, timeout);
+        Ok(false)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 fn skip_dir(name: &str) -> bool {
-    matches!(name, ".git" | ".chisel" | "node_modules" | "target" | ".next")
+    matches!(
+        name,
+        ".git" | ".chisel" | "node_modules" | "target" | ".next"
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
@@ -82,7 +112,11 @@ fn wait_inotify(root: &Path, timeout: Duration) -> io::Result<bool> {
     const IN_MOVED_TO: u32 = 0x80;
     const POLLIN: i16 = 1;
     #[repr(C)]
-    struct PollFd { fd: c_int, events: i16, revents: i16 }
+    struct PollFd {
+        fd: c_int,
+        events: i16,
+        revents: i16,
+    }
     extern "C" {
         fn inotify_init1(flags: c_int) -> c_int;
         fn inotify_add_watch(fd: c_int, pathname: *const c_char, mask: u32) -> c_int;
@@ -100,17 +134,27 @@ fn wait_inotify(root: &Path, timeout: Duration) -> io::Result<bool> {
     }
     let mask = IN_MODIFY | IN_ATTRIB | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
     for dir in &dirs {
-        let Ok(text) = std::ffi::CString::new(dir.to_string_lossy().as_bytes()) else { continue };
+        let Ok(text) = std::ffi::CString::new(dir.to_string_lossy().as_bytes()) else {
+            continue;
+        };
         let wd = unsafe { inotify_add_watch(fd, text.as_ptr(), mask) };
         if wd < 0 {
-            unsafe { close(fd); }
+            unsafe {
+                close(fd);
+            }
             return Err(io::Error::last_os_error());
         }
     }
-    let mut pfd = PollFd { fd, events: POLLIN, revents: 0 };
+    let mut pfd = PollFd {
+        fd,
+        events: POLLIN,
+        revents: 0,
+    };
     let ms = timeout.as_millis().min(i32::MAX as u128) as c_int;
     let n = unsafe { poll(&mut pfd, 1, ms) };
-    unsafe { close(fd); }
+    unsafe {
+        close(fd);
+    }
     if n < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -137,10 +181,20 @@ fn wait_kqueue(root: &Path, timeout: Duration) -> io::Result<bool> {
         udata: *mut c_void,
     }
     #[repr(C)]
-    struct Timespec { tv_sec: i64, tv_nsec: i64 }
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
     extern "C" {
         fn kqueue() -> c_int;
-        fn kevent(kq: c_int, changelist: *const Kevent, nchanges: c_int, eventlist: *mut Kevent, nevents: c_int, timeout: *const Timespec) -> c_int;
+        fn kevent(
+            kq: c_int,
+            changelist: *const Kevent,
+            nchanges: c_int,
+            eventlist: *mut Kevent,
+            nevents: c_int,
+            timeout: *const Timespec,
+        ) -> c_int;
         fn close(fd: c_int) -> c_int;
     }
     use std::fs::OpenOptions;
@@ -177,15 +231,38 @@ fn wait_kqueue(root: &Path, timeout: Duration) -> io::Result<bool> {
             udata: std::ptr::null_mut(),
         });
     }
-    let registered = unsafe { kevent(kq, changes.as_ptr(), changes.len() as c_int, std::ptr::null_mut(), 0, std::ptr::null()) };
+    let registered = unsafe {
+        kevent(
+            kq,
+            changes.as_ptr(),
+            changes.len() as c_int,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    };
     if registered < 0 {
-        unsafe { close(kq); }
+        unsafe {
+            close(kq);
+        }
         return Err(io::Error::last_os_error());
     }
-    let ts = Timespec { tv_sec: timeout.as_secs() as i64, tv_nsec: timeout.subsec_nanos() as i64 };
-    let mut event = Kevent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: std::ptr::null_mut() };
+    let ts = Timespec {
+        tv_sec: timeout.as_secs() as i64,
+        tv_nsec: timeout.subsec_nanos() as i64,
+    };
+    let mut event = Kevent {
+        ident: 0,
+        filter: 0,
+        flags: 0,
+        fflags: 0,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
     let n = unsafe { kevent(kq, std::ptr::null(), 0, &mut event, 1, &ts) };
-    unsafe { close(kq); }
+    unsafe {
+        close(kq);
+    }
     if n < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -201,20 +278,26 @@ fn wait_windows(root: &Path, timeout: Duration) -> io::Result<bool> {
     const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x10;
     const WAIT_OBJECT_0: u32 = 0;
     extern "system" {
-        fn FindFirstChangeNotificationW(path: *const u16, watch_subtree: i32, filter: u32) -> *mut c_void;
+        fn FindFirstChangeNotificationW(
+            path: *const u16,
+            watch_subtree: i32,
+            filter: u32,
+        ) -> *mut c_void;
         fn FindCloseChangeNotification(handle: *mut c_void) -> i32;
         fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     }
     let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
     wide.push(0);
-    let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+    let filter =
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
     let handle = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 1, filter) };
     if handle.is_null() || handle == (-1isize as *mut c_void) {
         return Err(io::Error::last_os_error());
     }
     let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
     let wait = unsafe { WaitForSingleObject(handle, ms) };
-    unsafe { FindCloseChangeNotification(handle); }
+    unsafe {
+        FindCloseChangeNotification(handle);
+    }
     Ok(wait == WAIT_OBJECT_0)
 }
-

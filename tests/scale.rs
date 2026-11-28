@@ -10,7 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 fn scratch(name: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("chisel-scale-{name}-{t}-{n}"));
     fs::create_dir_all(&p).unwrap();
     p
@@ -23,7 +26,11 @@ fn plain_snapshot(file: &Path) -> String {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git").args(args).current_dir(dir).status().unwrap();
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
     assert!(status.success(), "git {args:?}");
 }
 
@@ -47,10 +54,16 @@ fn commit_all(dir: &Path, msg: &str) {
     assert!(status.success(), "{msg}");
 }
 
-fn overlap_runner(log: Arc<Mutex<Vec<String>>>, inflight: Arc<AtomicUsize>, max_seen: Arc<AtomicUsize>) -> chisel::git::GitRunner {
+fn overlap_runner(
+    log: Arc<Mutex<Vec<String>>>,
+    inflight: Arc<AtomicUsize>,
+    max_seen: Arc<AtomicUsize>,
+) -> chisel::git::GitRunner {
     Arc::new(move |repo, args| {
         log.lock().unwrap().push(args.join(" "));
-        let tracked = args.iter().any(|arg| *arg == "blame" || arg.starts_with("-L:"));
+        let tracked = args
+            .iter()
+            .any(|arg| *arg == "blame" || arg.starts_with("-L:"));
         if tracked {
             let now = inflight.fetch_add(1, Ordering::SeqCst) + 1;
             max_seen.fetch_max(now, Ordering::SeqCst);
@@ -77,7 +90,9 @@ fn churn_signature(snap: &str) -> Vec<String> {
                 "{}|{}|{}",
                 row.get("file_path").and_then(|v| v.as_str()).unwrap_or(""),
                 row.get("unit_name").and_then(|v| v.as_str()).unwrap_or(""),
-                row.get("churn_score").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                row.get("churn_score")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
             )
         })
         .collect()
@@ -107,9 +122,18 @@ fn noop_update_skips_blame_and_function_log() {
     log.lock().unwrap().clear();
     let update = engine.update().unwrap();
     let text = chisel::json::to_string(&update).unwrap();
-    assert!(text.contains("\"edge_rebuild_skipped\":true") || text.contains("\"edge_rebuild_skipped\": true"), "{text}");
+    assert!(
+        text.contains("\"edge_rebuild_skipped\":true")
+            || text.contains("\"edge_rebuild_skipped\": true"),
+        "{text}"
+    );
     let spawns = log.lock().unwrap().clone();
-    assert!(spawns.iter().all(|s| !s.contains("-L:") && !s.contains("blame")), "{spawns:?}");
+    assert!(
+        spawns
+            .iter()
+            .all(|s| !s.contains("-L:") && !s.contains("blame")),
+        "{spawns:?}"
+    );
 }
 
 #[test]
@@ -129,10 +153,18 @@ fn one_changed_file_blames_only_that_file() {
     engine.source_reads = 0;
     let update = engine.update().unwrap();
     let text = chisel::json::to_string(&update).unwrap();
-    assert!(text.contains("\"edge_rebuild_skipped\":true") || text.contains("\"edge_rebuild_skipped\": true"), "{text}");
+    assert!(
+        text.contains("\"edge_rebuild_skipped\":true")
+            || text.contains("\"edge_rebuild_skipped\": true"),
+        "{text}"
+    );
     assert_eq!(engine.source_reads, 0, "source-only update reread tests");
     let spawns = log.lock().unwrap().clone();
-    let blames: Vec<_> = spawns.iter().filter(|s| s.contains("blame")).cloned().collect();
+    let blames: Vec<_> = spawns
+        .iter()
+        .filter(|s| s.contains("blame"))
+        .cloned()
+        .collect();
     assert!(blames.iter().any(|s| s.contains("src/a.py")), "{blames:?}");
     assert!(blames.iter().all(|s| !s.contains("src/b.py")), "{blames:?}");
 }
@@ -152,15 +184,31 @@ fn unit_churn_skipped_above_2000_files() {
     engine.set_git_runner(recording_runner(Arc::clone(&log)));
     let summary = engine.analyze().unwrap();
     let text = chisel::json::to_string(&summary).unwrap();
-    assert!(text.contains("\"unit_churn_skipped\":true") || text.contains("\"unit_churn_skipped\": true"), "{text}");
+    assert!(
+        text.contains("\"unit_churn_skipped\":true")
+            || text.contains("\"unit_churn_skipped\": true"),
+        "{text}"
+    );
     let spawns = log.lock().unwrap().clone();
-    assert!(spawns.iter().all(|s| !s.contains("-L:")), "function log ran: {spawns:?}");
+    assert!(
+        spawns.iter().all(|s| !s.contains("-L:")),
+        "function log ran: {spawns:?}"
+    );
     // With no function churn to compute, blame-only work keeps per-file `git blame` (as before
     // the history stream existed), so a deep history is never read in full for it.
-    assert!(spawns.iter().all(|s| !s.contains("log -p")), "history stream ran above 2000 files");
-    assert_eq!(spawns.iter().filter(|s| s.starts_with("blame")).count(), 2001);
+    assert!(
+        spawns.iter().all(|s| !s.contains("log -p")),
+        "history stream ran above 2000 files"
+    );
+    assert_eq!(
+        spawns.iter().filter(|s| s.starts_with("blame")).count(),
+        2001
+    );
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("\"file_path\":\"src/f0.py\"") && snap.contains("\"unit_name\":\"\""), "file-level churn row missing: {snap}");
+    assert!(
+        snap.contains("\"file_path\":\"src/f0.py\"") && snap.contains("\"unit_name\":\"\""),
+        "file-level churn row missing: {snap}"
+    );
 }
 
 fn diff_test_ids(engine: &mut chisel::Engine) -> Vec<String> {
@@ -168,7 +216,11 @@ fn diff_test_ids(engine: &mut chisel::Engine) -> Vec<String> {
     diff.as_array()
         .unwrap_or_else(|| panic!("{}", chisel::json::to_string(&diff).unwrap()))
         .iter()
-        .filter_map(|row| row.get("test_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .filter_map(|row| {
+            row.get("test_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
         .collect()
 }
 
@@ -178,26 +230,48 @@ fn diff_impact_on_an_untested_helper_names_the_tests_of_its_file() {
     fs::create_dir_all(dir.join("tests")).unwrap();
     let calc = "def add(a, b):\n    return _norm(a) + _norm(b)\n\n\ndef scale(x):\n    return _norm(x) * 2\n\n\ndef _norm(x):\n    return x\n";
     fs::write(dir.join("calc.py"), calc).unwrap();
-    fs::write(dir.join("tests/test_add.py"), "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n").unwrap();
-    fs::write(dir.join("tests/test_scale.py"), "from calc import scale\n\n\ndef test_scale():\n    assert scale(2) == 4\n").unwrap();
+    fs::write(
+        dir.join("tests/test_add.py"),
+        "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tests/test_scale.py"),
+        "from calc import scale\n\n\ndef test_scale():\n    assert scale(2) == 4\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    let both = vec!["tests/test_add.py:test_add".to_string(), "tests/test_scale.py:test_scale".to_string()];
+    let both = vec![
+        "tests/test_add.py:test_add".to_string(),
+        "tests/test_scale.py:test_scale".to_string(),
+    ];
 
     // Body edit: the hunk names `_norm`, which no test calls directly. Its file's tests still run it.
-    fs::write(dir.join("calc.py"), calc.replace("    return x\n", "    return int(x)\n")).unwrap();
+    fs::write(
+        dir.join("calc.py"),
+        calc.replace("    return x\n", "    return int(x)\n"),
+    )
+    .unwrap();
     let mut ids = diff_test_ids(&mut engine);
     ids.sort();
     assert_eq!(ids, both);
 
     // Signature edit: git's hunk header names the function *before* the hunk (`add`).
     // The changed line itself defines `scale`, so its test must be reported too.
-    fs::write(dir.join("calc.py"), calc.replace("def scale(x):", "def scale(x, k=2):")).unwrap();
+    fs::write(
+        dir.join("calc.py"),
+        calc.replace("def scale(x):", "def scale(x, k=2):"),
+    )
+    .unwrap();
     let ids = diff_test_ids(&mut engine);
-    assert!(ids.contains(&"tests/test_scale.py:test_scale".to_string()), "{ids:?}");
+    assert!(
+        ids.contains(&"tests/test_scale.py:test_scale".to_string()),
+        "{ids:?}"
+    );
 }
 
 #[test]
@@ -205,8 +279,16 @@ fn diff_impact_reads_all_changed_functions_from_one_diff_beside_the_file_list() 
     let dir = scratch("diffpool");
     fs::create_dir_all(dir.join("tests")).unwrap();
     for i in 0..4 {
-        fs::write(dir.join(format!("m{i}.py")), format!("def f{i}():\n    return {i}\n")).unwrap();
-        fs::write(dir.join(format!("tests/test_m{i}.py")), format!("from m{i} import f{i}\n\n\ndef test_f{i}():\n    assert f{i}() == {i}\n")).unwrap();
+        fs::write(
+            dir.join(format!("m{i}.py")),
+            format!("def f{i}():\n    return {i}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("tests/test_m{i}.py")),
+            format!("from m{i} import f{i}\n\n\ndef test_f{i}():\n    assert f{i}() == {i}\n"),
+        )
+        .unwrap();
     }
     init_repo(&dir);
     commit_all(&dir, "init");
@@ -214,7 +296,11 @@ fn diff_impact_reads_all_changed_functions_from_one_diff_beside_the_file_list() 
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     for i in 0..4 {
-        fs::write(dir.join(format!("m{i}.py")), format!("def f{i}():\n    return {i} + 0\n")).unwrap();
+        fs::write(
+            dir.join(format!("m{i}.py")),
+            format!("def f{i}():\n    return {i} + 0\n"),
+        )
+        .unwrap();
     }
     let inflight = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
@@ -222,7 +308,9 @@ fn diff_impact_reads_all_changed_functions_from_one_diff_beside_the_file_list() 
     let (now, max, seen) = (Arc::clone(&inflight), Arc::clone(&peak), Arc::clone(&log));
     engine.set_git_runner(Arc::new(move |repo, args| {
         seen.lock().unwrap().push(args.join(" "));
-        let tracked = ["-U0", "--name-only", "--abbrev-ref", "--others"].iter().any(|flag| args.contains(flag));
+        let tracked = ["-U0", "--name-only", "--abbrev-ref", "--others"]
+            .iter()
+            .any(|flag| args.contains(flag));
         if tracked {
             max.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(40));
@@ -235,21 +323,43 @@ fn diff_impact_reads_all_changed_functions_from_one_diff_beside_the_file_list() 
     }));
     let mut ids = diff_test_ids(&mut engine);
     ids.sort();
-    let expected: Vec<String> = (0..4).map(|i| format!("tests/test_m{i}.py:test_f{i}")).collect();
+    let expected: Vec<String> = (0..4)
+        .map(|i| format!("tests/test_m{i}.py:test_f{i}"))
+        .collect();
     assert_eq!(ids, expected);
-    let diffs = log.lock().unwrap().iter().filter(|a| a.contains("-U0")).count();
+    let diffs = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|a| a.contains("-U0"))
+        .count();
     assert_eq!(diffs, 1, "one diff for all changed files");
     // On main the branch lookup, untracked listing, file list and diff all run in one round.
-    assert!(peak.load(Ordering::SeqCst) >= 3, "diff_impact ran its git calls in more than one round");
+    assert!(
+        peak.load(Ordering::SeqCst) >= 3,
+        "diff_impact ran its git calls in more than one round"
+    );
 }
 
 #[test]
 fn typescript_test_file_produces_an_edge() {
     let dir = scratch("ts");
     fs::create_dir_all(dir.join("src")).unwrap();
-    fs::write(dir.join("src/calc.ts"), "export function add(a, b) {\n  return a + b;\n}\n").unwrap();
-    fs::write(dir.join("src/calc.test.ts"), "import { add } from './calc';\ntest('add', () => add(1, 1));\n").unwrap();
-    fs::write(dir.join("src/calc.spec.ts"), "import { add } from './calc';\nit('add', () => add(1, 2));\n").unwrap();
+    fs::write(
+        dir.join("src/calc.ts"),
+        "export function add(a, b) {\n  return a + b;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/calc.test.ts"),
+        "import { add } from './calc';\ntest('add', () => add(1, 1));\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/calc.spec.ts"),
+        "import { add } from './calc';\nit('add', () => add(1, 2));\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
@@ -258,7 +368,10 @@ fn typescript_test_file_produces_an_edge() {
     let snap = plain_snapshot(&store.join("store"));
     assert!(snap.contains("calc.test.ts"), "{snap}");
     assert!(snap.contains("calc.spec.ts"), "{snap}");
-    assert!(snap.contains("src/calc.ts:add:function"), "no edge target for add: {snap}");
+    assert!(
+        snap.contains("src/calc.ts:add:function"),
+        "no edge target for add: {snap}"
+    );
 }
 
 #[test]
@@ -275,11 +388,24 @@ fn batch_record_flushes_once_and_jest_parses() {
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    let before = engine.store.doc.get("generation").and_then(|v| v.as_i64()).unwrap();
+    let before = engine
+        .store
+        .doc
+        .get("generation")
+        .and_then(|v| v.as_i64())
+        .unwrap();
     let summary = engine.record_results_batch(&rows).unwrap();
     let text = chisel::json::to_string(&summary).unwrap();
-    assert!(text.contains("\"generation_delta\":1") || text.contains("\"generation_delta\": 1"), "{text}");
-    let after = engine.store.doc.get("generation").and_then(|v| v.as_i64()).unwrap();
+    assert!(
+        text.contains("\"generation_delta\":1") || text.contains("\"generation_delta\": 1"),
+        "{text}"
+    );
+    let after = engine
+        .store
+        .doc
+        .get("generation")
+        .and_then(|v| v.as_i64())
+        .unwrap();
     assert_eq!(after, before + 1);
 }
 
@@ -295,11 +421,26 @@ fn cli_run_records_jest_stdout() {
     fs::write(&jest, "#!/bin/sh\nprintf '%s' '{\"testResults\":[{\"name\":\"a.test.ts\",\"assertionResults\":[{\"title\":\"ok\",\"status\":\"passed\"}]}]}'\n").unwrap();
     let _ = Command::new("chmod").arg("+x").arg(&jest).status();
     let bin = env!("CARGO_BIN_EXE_chisel");
-    let _ = Command::new(bin).args(["--json", "analyze", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).status();
+    let _ = Command::new(bin)
+        .args(["--json", "analyze", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .status();
     let out = Command::new(bin)
-        .args(["run", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).arg("--").arg(&jest)
-        .output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        .args(["run", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .arg("--")
+        .arg(&jest)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let snap = plain_snapshot(&store.join("store"));
     assert!(snap.contains("a.test.ts:ok"), "{snap}");
 }
@@ -313,7 +454,10 @@ fn missing_required_arg_is_an_error() {
     let empty = chisel::json::Value::object(vec![]);
     let suggest = engine.dispatch("suggest_tests", &empty).unwrap();
     let text = chisel::json::to_string(&suggest).unwrap();
-    assert!(text.contains("\"status\":\"error\"") || text.contains("\"status\": \"error\""), "{text}");
+    assert!(
+        text.contains("\"status\":\"error\"") || text.contains("\"status\": \"error\""),
+        "{text}"
+    );
     assert!(!text.starts_with('['), "{text}");
     let impact = engine.dispatch("impact", &empty).unwrap();
     let text = chisel::json::to_string(&impact).unwrap();
@@ -328,30 +472,111 @@ fn cli_record_result_without_passed_exits_nonzero() {
     commit_all(&dir, "init");
     let store = dir.join("store");
     let bin = env!("CARGO_BIN_EXE_chisel");
-    let analyzed = Command::new(bin).args(["--json", "analyze", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).output().unwrap();
-    assert!(analyzed.status.success(), "{}", String::from_utf8_lossy(&analyzed.stderr));
+    let analyzed = Command::new(bin)
+        .args(["--json", "analyze", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .output()
+        .unwrap();
+    assert!(
+        analyzed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&analyzed.stderr)
+    );
     let before = fs::read(store.join("store")).unwrap();
-    let missing = Command::new(bin).args(["--json", "record-result", "t", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).output().unwrap();
-    assert_ne!(missing.status.code(), Some(0), "{}", String::from_utf8_lossy(&missing.stderr));
+    let missing = Command::new(bin)
+        .args(["--json", "record-result", "t", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .output()
+        .unwrap();
+    assert_ne!(
+        missing.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
     let text = String::from_utf8_lossy(&missing.stdout);
     assert!(text.contains("record_result requires passed"), "{text}");
-    assert!(!text.contains("\"passed\":true") && !text.contains("\"passed\": true"), "{text}");
+    assert!(
+        !text.contains("\"passed\":true") && !text.contains("\"passed\": true"),
+        "{text}"
+    );
     let after = fs::read(store.join("store")).unwrap();
-    assert_eq!(before, after, "record-result without --passed or --failed wrote the store");
-    let plain = Command::new(bin).args(["record-result", "plain", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).output().unwrap();
-    assert_ne!(plain.status.code(), Some(0), "{}", String::from_utf8_lossy(&plain.stderr));
-    let plain_text = format!("{}{}", String::from_utf8_lossy(&plain.stdout), String::from_utf8_lossy(&plain.stderr));
-    assert!(plain_text.contains("record_result requires passed"), "{plain_text}");
-    assert_eq!(fs::read(store.join("store")).unwrap(), before, "plain record-result wrote the store");
-    let failed = Command::new(bin).args(["--json", "record-result", "t", "--failed", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).output().unwrap();
-    assert_eq!(failed.status.code(), Some(0), "{} {}", String::from_utf8_lossy(&failed.stderr), String::from_utf8_lossy(&failed.stdout));
+    assert_eq!(
+        before, after,
+        "record-result without --passed or --failed wrote the store"
+    );
+    let plain = Command::new(bin)
+        .args(["record-result", "plain", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .output()
+        .unwrap();
+    assert_ne!(
+        plain.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    let plain_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&plain.stdout),
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert!(
+        plain_text.contains("record_result requires passed"),
+        "{plain_text}"
+    );
+    assert_eq!(
+        fs::read(store.join("store")).unwrap(),
+        before,
+        "plain record-result wrote the store"
+    );
+    let failed = Command::new(bin)
+        .args(["--json", "record-result", "t", "--failed", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .output()
+        .unwrap();
+    assert_eq!(
+        failed.status.code(),
+        Some(0),
+        "{} {}",
+        String::from_utf8_lossy(&failed.stderr),
+        String::from_utf8_lossy(&failed.stdout)
+    );
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("\"passed\":false") || snap.contains("\"passed\": false"), "{snap}");
-    let passed = Command::new(bin).args(["--json", "record-result", "ok", "--passed", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).output().unwrap();
-    assert_eq!(passed.status.code(), Some(0), "{}", String::from_utf8_lossy(&passed.stderr));
+    assert!(
+        snap.contains("\"passed\":false") || snap.contains("\"passed\": false"),
+        "{snap}"
+    );
+    let passed = Command::new(bin)
+        .args(["--json", "record-result", "ok", "--passed", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .output()
+        .unwrap();
+    assert_eq!(
+        passed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("\"test_id\":\"ok\"") || snap.contains("\"test_id\": \"ok\""), "{snap}");
-    assert!(snap.contains("\"passed\":true") || snap.contains("\"passed\": true"), "{snap}");
+    assert!(
+        snap.contains("\"test_id\":\"ok\"") || snap.contains("\"test_id\": \"ok\""),
+        "{snap}"
+    );
+    assert!(
+        snap.contains("\"passed\":true") || snap.contains("\"passed\": true"),
+        "{snap}"
+    );
 }
 
 /// 0.24.0: over the inline limit (50, or `auto_update_limit`) the refresh starts an update
@@ -361,21 +586,32 @@ fn auto_update_above_the_limit_starts_an_update_job_and_names_it() {
     use chisel::json::Value;
     let dir = scratch("auto");
     fs::create_dir_all(dir.join("src")).unwrap();
-    fs::write(dir.join("src/a.py"), "def a():
+    fs::write(
+        dir.join("src/a.py"),
+        "def a():
     return 1
-").unwrap();
+",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     for i in 0..51 {
-        fs::write(dir.join(format!("src/n{i}.py")), "def n():
+        fs::write(
+            dir.join(format!("src/n{i}.py")),
+            "def n():
     return 1
-").unwrap();
+",
+        )
+        .unwrap();
     }
     let args = |limit: Option<i64>| {
-        let mut pairs = vec![("auto_update".into(), Value::Bool(true)), ("file_path".into(), Value::String("src/a.py".into()))];
+        let mut pairs = vec![
+            ("auto_update".into(), Value::Bool(true)),
+            ("file_path".into(), Value::String("src/a.py".into())),
+        ];
         if let Some(n) = limit {
             pairs.push(("auto_update_limit".into(), Value::Int(n)));
         }
@@ -383,15 +619,42 @@ fn auto_update_above_the_limit_starts_an_update_job_and_names_it() {
     };
     let result = engine.dispatch("suggest_tests", &args(None)).unwrap();
     let text = chisel::json::to_string(&result).unwrap();
-    assert_eq!(result.get("auto_update_skip_reason").and_then(|v| v.as_str()), Some("too_many_changed_files"), "{text}");
-    let job = result.get("auto_update_job_id").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("no job id: {text}")).to_string();
-    assert!(text.contains("51 files changed (auto_update_limit 50)") && text.contains(&format!("job_status with job_id {job}")), "{text}");
+    assert_eq!(
+        result
+            .get("auto_update_skip_reason")
+            .and_then(|v| v.as_str()),
+        Some("too_many_changed_files"),
+        "{text}"
+    );
+    let job = result
+        .get("auto_update_job_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("no job id: {text}"))
+        .to_string();
+    assert!(
+        text.contains("51 files changed (auto_update_limit 50)")
+            && text.contains(&format!("job_status with job_id {job}")),
+        "{text}"
+    );
     let steps = chisel::next_steps::compute_next_steps("suggest_tests", &result);
-    assert_eq!(steps[0].get("tool").and_then(|v| v.as_str()), Some("job_status"), "the next step is the job, not a synchronous update: {steps:?}");
+    assert_eq!(
+        steps[0].get("tool").and_then(|v| v.as_str()),
+        Some("job_status"),
+        "the next step is the job, not a synchronous update: {steps:?}"
+    );
     let mut status = String::new();
     for _ in 0..600 {
-        let st = engine.dispatch("job_status", &Value::object(vec![("job_id".into(), Value::String(job.clone()))])).unwrap();
-        status = st.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let st = engine
+            .dispatch(
+                "job_status",
+                &Value::object(vec![("job_id".into(), Value::String(job.clone()))]),
+            )
+            .unwrap();
+        status = st
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if status == "completed" {
             break;
         }
@@ -399,17 +662,34 @@ fn auto_update_above_the_limit_starts_an_update_job_and_names_it() {
     }
     assert_eq!(status, "completed");
     let after = engine.dispatch("suggest_tests", &args(None)).unwrap();
-    assert!(after.get("auto_update_skip_reason").is_none(), "the job refreshed the snapshot: {}", chisel::json::to_string(&after).unwrap());
+    assert!(
+        after.get("auto_update_skip_reason").is_none(),
+        "the job refreshed the snapshot: {}",
+        chisel::json::to_string(&after).unwrap()
+    );
     // A higher limit refreshes inline.
     for i in 0..60 {
-        fs::write(dir.join(format!("src/m{i}.py")), "def m():
+        fs::write(
+            dir.join(format!("src/m{i}.py")),
+            "def m():
     return 1
-").unwrap();
+",
+        )
+        .unwrap();
     }
     let inline = engine.dispatch("suggest_tests", &args(Some(100))).unwrap();
-    assert!(inline.get("auto_update_skip_reason").is_none() && inline.get("auto_update_job_id").is_none(), "{}", chisel::json::to_string(&inline).unwrap());
+    assert!(
+        inline.get("auto_update_skip_reason").is_none()
+            && inline.get("auto_update_job_id").is_none(),
+        "{}",
+        chisel::json::to_string(&inline).unwrap()
+    );
     let stats = engine.dispatch("stats", &Value::object(vec![])).unwrap();
-    assert_eq!(stats.get("file_hashes").and_then(|v| v.as_i64()), Some(112), "every new file is in the snapshot");
+    assert_eq!(
+        stats.get("file_hashes").and_then(|v| v.as_i64()),
+        Some(112),
+        "every new file is in the snapshot"
+    );
 }
 
 #[test]
@@ -427,12 +707,22 @@ fn force_analyze_above_300_is_auto_queued_and_cancel_stops_it() {
     let args = chisel::json::Value::object(vec![("force".into(), chisel::json::Value::Bool(true))]);
     let started = std::time::Instant::now();
     let result = engine.dispatch("analyze", &args).unwrap();
-    assert!(started.elapsed().as_secs() < 15, "auto_queued waited on the scan");
+    assert!(
+        started.elapsed().as_secs() < 15,
+        "auto_queued waited on the scan"
+    );
     let text = chisel::json::to_string(&result).unwrap();
     assert!(text.contains("auto_queued"), "{text}");
-    let id = result.get("job_id").and_then(|v| v.as_str()).unwrap().to_string();
+    let id = result
+        .get("job_id")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
     assert!(id.starts_with("job-") && id != "job-1", "{id}");
-    let cancel_args = chisel::json::Value::object(vec![("job_id".into(), chisel::json::Value::String(id.clone()))]);
+    let cancel_args = chisel::json::Value::object(vec![(
+        "job_id".into(),
+        chisel::json::Value::String(id.clone()),
+    )]);
     engine.dispatch("cancel_job", &cancel_args).unwrap();
     let mut saw_cancel = false;
     for _ in 0..30 {
@@ -459,19 +749,35 @@ fn two_shards_aggregate_and_unknown_shard_errors() {
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
-    engine.set_shards(vec![("frontend".into(), "frontend".into()), ("backend".into(), "backend".into())]);
+    engine.set_shards(vec![
+        ("frontend".into(), "frontend".into()),
+        ("backend".into(), "backend".into()),
+    ]);
     engine.analyze().unwrap();
     assert!(store.join("shards/frontend/store").exists());
     assert!(store.join("shards/backend/store").exists());
     let stats = engine.stats().unwrap();
     let text = chisel::json::to_string(&stats).unwrap();
-    assert_eq!(stats.get("cross_shard_test_edges").and_then(|v| v.as_i64()), Some(0), "{text}");
-    let units = stats.get("code_units").and_then(|v| v.as_i64()).unwrap_or(0);
+    assert_eq!(
+        stats.get("cross_shard_test_edges").and_then(|v| v.as_i64()),
+        Some(0),
+        "{text}"
+    );
+    let units = stats
+        .get("code_units")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
     assert!(units >= 2, "{text}");
-    let bad = chisel::json::Value::object(vec![("shard".into(), chisel::json::Value::String("missing".into()))]);
+    let bad = chisel::json::Value::object(vec![(
+        "shard".into(),
+        chisel::json::Value::String("missing".into()),
+    )]);
     let err = engine.dispatch("analyze", &bad).unwrap();
     let text = chisel::json::to_string(&err).unwrap();
-    assert!(text.contains("\"status\":\"error\"") || text.contains("unknown shard"), "{text}");
+    assert!(
+        text.contains("\"status\":\"error\"") || text.contains("unknown shard"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -487,10 +793,16 @@ fn bulk_commit_is_skipped_for_co_change_and_solo_author_halves_threshold() {
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("\"co_changes\":[]") || snap.contains("\"co_changes\": []"), "bulk commit produced co-change pairs");
+    assert!(
+        snap.contains("\"co_changes\":[]") || snap.contains("\"co_changes\": []"),
+        "bulk commit produced co-change pairs"
+    );
     let min = chisel::impact::coupling_threshold(1);
     let expected = (min / 2).max(1);
-    assert!(snap.contains(&format!("\"co_change_query_min\":\"{expected}\"")), "{snap}");
+    assert!(
+        snap.contains(&format!("\"co_change_query_min\":\"{expected}\"")),
+        "{snap}"
+    );
 }
 
 #[test]
@@ -515,7 +827,10 @@ fn gitignored_tree_is_skipped_unless_env_set() {
     std::env::remove_var("CHISEL_INCLUDE_IGNORED");
     engine.analyze().unwrap();
     let snap2 = plain_snapshot(&store2.join("store"));
-    assert!(snap2.contains("vendor/v.py"), "include-ignored did not scan vendor");
+    assert!(
+        snap2.contains("vendor/v.py"),
+        "include-ignored did not scan vendor"
+    );
 }
 
 #[test]
@@ -530,9 +845,14 @@ fn risk_map_sets_truncated_past_the_default_limit() {
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    let result = engine.dispatch("risk_map", &chisel::json::Value::object(vec![])).unwrap();
+    let result = engine
+        .dispatch("risk_map", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let text = chisel::json::to_string(&result).unwrap();
-    assert!(text.contains("\"truncated\":true") || text.contains("\"truncated\": true"), "{text}");
+    assert!(
+        text.contains("\"truncated\":true") || text.contains("\"truncated\": true"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -541,11 +861,16 @@ fn unimplemented_flag_exits_nonzero() {
     let dir = scratch("flag");
     fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
     let out = Command::new(bin)
-        .args(["--json", "analyze", "--not-a-chisel-flag", "--project-dir"]).arg(&dir)
-        .output().unwrap();
+        .args(["--json", "analyze", "--not-a-chisel-flag", "--project-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
     assert_ne!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("unimplemented") || text.contains("status=error"), "{text}");
+    assert!(
+        text.contains("unimplemented") || text.contains("status=error"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -561,19 +886,40 @@ fn one_new_commit_limits_blame_and_function_log() {
     engine.analyze().unwrap();
     fs::write(dir.join("src/a.py"), "def a():\n    return 3\n").unwrap();
     git(&dir, &["add", "src/a.py"]);
-    let status = Command::new("git").args(["commit", "-m", "touch-a"]).env("GIT_AUTHOR_DATE", "2024-04-01T00:00:00+00:00").env("GIT_COMMITTER_DATE", "2024-04-01T00:00:00+00:00").current_dir(&dir).status().unwrap();
+    let status = Command::new("git")
+        .args(["commit", "-m", "touch-a"])
+        .env("GIT_AUTHOR_DATE", "2024-04-01T00:00:00+00:00")
+        .env("GIT_COMMITTER_DATE", "2024-04-01T00:00:00+00:00")
+        .current_dir(&dir)
+        .status()
+        .unwrap();
     assert!(status.success());
     let log = Arc::new(Mutex::new(Vec::new()));
     engine.set_git_runner(recording_runner(Arc::clone(&log)));
     let update = engine.update().unwrap();
     let text = chisel::json::to_string(&update).unwrap();
-    assert!(text.contains("\"new_commits\":1") || text.contains("\"new_commits\": 1"), "{text}");
+    assert!(
+        text.contains("\"new_commits\":1") || text.contains("\"new_commits\": 1"),
+        "{text}"
+    );
     let spawns = log.lock().unwrap().clone();
     assert!(spawns.iter().any(|s| s.contains("--since=")), "{spawns:?}");
     // Function history comes from one `git log -p` scoped to the touched file (or `-L` per function).
     let history = |s: &&String| s.contains("-L:") || s.contains("log -p");
-    assert!(spawns.iter().filter(history).any(|s| s.contains("src/a.py")), "{spawns:?}");
-    assert!(spawns.iter().filter(|s| s.contains("blame") || history(s)).all(|s| !s.contains("src/b.py")), "{spawns:?}");
+    assert!(
+        spawns
+            .iter()
+            .filter(history)
+            .any(|s| s.contains("src/a.py")),
+        "{spawns:?}"
+    );
+    assert!(
+        spawns
+            .iter()
+            .filter(|s| s.contains("blame") || history(s))
+            .all(|s| !s.contains("src/b.py")),
+        "{spawns:?}"
+    );
 }
 
 #[test]
@@ -585,35 +931,81 @@ fn statuses_and_small_auto_update_and_queued_job() {
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
-    let empty = engine.dispatch("diff_impact", &chisel::json::Value::object(vec![])).unwrap();
+    // Never analysed: the first read analyses the project, then answers (0.26.0).
+    let empty = engine
+        .dispatch("diff_impact", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let text = chisel::json::to_string(&empty).unwrap();
-    assert!(text.contains("no_data"), "{text}");
+    assert!(
+        text.contains("analyzed_first") && text.contains("no_changes"),
+        "{text}"
+    );
     engine.analyze().unwrap();
-    let none = engine.dispatch("diff_impact", &chisel::json::Value::object(vec![])).unwrap();
+    let none = engine
+        .dispatch("diff_impact", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let text = chisel::json::to_string(&none).unwrap();
     assert!(text.contains("no_changes"), "{text}");
     let stale = engine.stale_tests().unwrap();
     let text = chisel::json::to_string(&stale).unwrap();
-    assert!(text.contains("no_edges") || text.contains("stale_tests"), "{text}");
+    assert!(
+        text.contains("no_edges") || text.contains("stale_tests"),
+        "{text}"
+    );
     fs::write(dir.join("src/new.py"), "def n():\n    return 1\n").unwrap();
     // `auto_update: false` keeps the stale answer; unset, a small diff is indexed first (next release).
-    let stale_db = engine.dispatch("diff_impact", &chisel::json::Value::object(vec![("auto_update".into(), chisel::json::Value::Bool(false))])).unwrap();
+    let stale_db = engine
+        .dispatch(
+            "diff_impact",
+            &chisel::json::Value::object(vec![(
+                "auto_update".into(),
+                chisel::json::Value::Bool(false),
+            )]),
+        )
+        .unwrap();
     let text = chisel::json::to_string(&stale_db).unwrap();
     assert!(text.contains("stale_db"), "{text}");
-    let refreshed = engine.dispatch("diff_impact", &chisel::json::Value::object(vec![])).unwrap();
+    let refreshed = engine
+        .dispatch("diff_impact", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let text = chisel::json::to_string(&refreshed).unwrap();
-    assert!(!text.contains("stale_db") && text.contains("\"auto_updated\":[\"src/new.py\"]"), "{text}");
-    let suggested = engine.dispatch("suggest_tests", &chisel::json::Value::object(vec![("file_path".into(), chisel::json::Value::String("src/a.py".into()))])).unwrap();
+    assert!(
+        !text.contains("stale_db") && text.contains("\"auto_updated\":[\"src/new.py\"]"),
+        "{text}"
+    );
+    let suggested = engine
+        .dispatch(
+            "suggest_tests",
+            &chisel::json::Value::object(vec![(
+                "file_path".into(),
+                chisel::json::Value::String("src/a.py".into()),
+            )]),
+        )
+        .unwrap();
     let text = chisel::json::to_string(&suggested).unwrap();
-    assert!(text.contains("direct") || text.contains("static_require") || text.contains("no_data") || text.contains("[]"), "{text}");
+    assert!(
+        text.contains("direct")
+            || text.contains("static_require")
+            || text.contains("no_data")
+            || text.contains("[]"),
+        "{text}"
+    );
     std::env::set_var("CHISEL_JOB_PACE_MS", "500");
     let job = engine.start_job("update").unwrap();
     let text = chisel::json::to_string(&job).unwrap();
     assert!(text.contains("queued"), "{text}");
-    let blocked = engine.dispatch("suggest_tests", &chisel::json::Value::object(vec![
-        ("file_path".into(), chisel::json::Value::String("src/a.py".into())),
-        ("auto_update".into(), chisel::json::Value::Bool(true)),
-    ])).unwrap();
+    let blocked = engine
+        .dispatch(
+            "suggest_tests",
+            &chisel::json::Value::object(vec![
+                (
+                    "file_path".into(),
+                    chisel::json::Value::String("src/a.py".into()),
+                ),
+                ("auto_update".into(), chisel::json::Value::Bool(true)),
+            ]),
+        )
+        .unwrap();
     let text = chisel::json::to_string(&blocked).unwrap();
     assert!(text.contains("background_job_running"), "{text}");
     let id = job.get("job_id").and_then(|v| v.as_str()).unwrap();
@@ -632,18 +1024,38 @@ fn project_dir_env_and_stdio_call_and_long_prefix() {
     commit_all(&dir, "init");
     let store = dir.join("store");
     let bin = env!("CARGO_BIN_EXE_chisel");
-    let out = Command::new(bin).args(["--json", "analyze"]).env("CHISEL_PROJECT_DIR", &dir).env("CHISEL_STORAGE_DIR", &store).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(bin)
+        .args(["--json", "analyze"])
+        .env("CHISEL_PROJECT_DIR", &dir)
+        .env("CHISEL_STORAGE_DIR", &store)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("code_files_scanned"), "{text}");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
-    engine.set_shards(vec![("pkg".into(), "pkg".into()), ("web".into(), "pkg/web".into())]);
+    engine.set_shards(vec![
+        ("pkg".into(), "pkg".into()),
+        ("web".into(), "pkg/web".into()),
+    ]);
     engine.analyze().unwrap();
     let web = fs::read_to_string(store.join("shards/web/store")).unwrap_or_default();
     let pkg = fs::read_to_string(store.join("shards/pkg/store")).unwrap_or_default();
     assert!(web.contains("\"file_path\":\"pkg/web/w.py\""), "{web}");
-    assert!(!pkg.contains("\"file_path\":\"pkg/web/w.py\""), "longest prefix lost");
-    let missing = Command::new(bin).args(["--json", "suggest-tests"]).env("CHISEL_PROJECT_DIR", &dir).env("CHISEL_STORAGE_DIR", &store).output().unwrap();
+    assert!(
+        !pkg.contains("\"file_path\":\"pkg/web/w.py\""),
+        "longest prefix lost"
+    );
+    let missing = Command::new(bin)
+        .args(["--json", "suggest-tests"])
+        .env("CHISEL_PROJECT_DIR", &dir)
+        .env("CHISEL_STORAGE_DIR", &store)
+        .output()
+        .unwrap();
     assert_ne!(missing.status.code(), Some(0));
     let init = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
     let call = b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"stats\",\"arguments\":{}}}";
@@ -652,7 +1064,14 @@ fn project_dir_env_and_stdio_call_and_long_prefix() {
         out.extend_from_slice(body);
         out
     }
-    let mut child = Command::new(bin).args(["serve-mcp"]).env("CHISEL_PROJECT_DIR", &dir).env("CHISEL_STORAGE_DIR", &store).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(bin)
+        .args(["serve-mcp"])
+        .env("CHISEL_PROJECT_DIR", &dir)
+        .env("CHISEL_STORAGE_DIR", &store)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     {
         use std::io::Write;
         let stdin = child.stdin.as_mut().unwrap();
@@ -674,34 +1093,87 @@ fn chisel_run_pytest_flushes_once() {
     commit_all(&dir, "init");
     let store = dir.join("store");
     let bin = env!("CARGO_BIN_EXE_chisel");
-    let _ = Command::new(bin).args(["--json", "analyze", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).status();
+    let _ = Command::new(bin)
+        .args(["--json", "analyze", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .status();
     let before = plain_snapshot(&store.join("store"));
-    let gen_before = before.split("\"generation\":").nth(1).and_then(|s| s.split([',', '}']).next()).unwrap_or("0").trim().parse::<i64>().unwrap_or(0);
+    let gen_before = before
+        .split("\"generation\":")
+        .nth(1)
+        .and_then(|s| s.split([',', '}']).next())
+        .unwrap_or("0")
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0);
     let pytest = dir.join("pytest");
     fs::write(&pytest, "#!/bin/sh\necho 'tests/test_a.py::test_ok PASSED'\necho 'tests/test_a.py::test_bad FAILED'\nexit 1\n").unwrap();
     let _ = Command::new("chmod").arg("+x").arg(&pytest).status();
-    let out = Command::new(bin).args(["run", "--project-dir"]).arg(&dir).arg("--storage-dir").arg(&store).arg("--").arg(&pytest).output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(bin)
+        .args(["run", "--project-dir"])
+        .arg(&dir)
+        .arg("--storage-dir")
+        .arg(&store)
+        .arg("--")
+        .arg(&pytest)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let after = plain_snapshot(&store.join("store"));
-    let gen_after = after.split("\"generation\":").nth(1).and_then(|s| s.split([',', '}']).next()).unwrap_or("0").trim().parse::<i64>().unwrap_or(0);
-    assert_eq!(gen_after, gen_before + 1, "before {gen_before} after {gen_after}");
-    assert!(after.contains("test_ok") && after.contains("test_bad"), "{after}");
+    let gen_after = after
+        .split("\"generation\":")
+        .nth(1)
+        .and_then(|s| s.split([',', '}']).next())
+        .unwrap_or("0")
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0);
+    assert_eq!(
+        gen_after,
+        gen_before + 1,
+        "before {gen_before} after {gen_after}"
+    );
+    assert!(
+        after.contains("test_ok") && after.contains("test_bad"),
+        "{after}"
+    );
 }
 
 #[test]
 fn working_tree_reads_sources_only_when_set() {
     let dir = scratch("wt");
     fs::create_dir_all(dir.join("src")).unwrap();
-    fs::write(dir.join("src/a.ts"), "export function add(a, b) { return a + b; }\n").unwrap();
+    fs::write(
+        dir.join("src/a.ts"),
+        "export function add(a, b) { return a + b; }\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     engine.source_reads = 0;
-    engine.dispatch("risk_map", &chisel::json::Value::object(vec![])).unwrap();
+    engine
+        .dispatch("risk_map", &chisel::json::Value::object(vec![]))
+        .unwrap();
     assert_eq!(engine.source_reads, 0);
-    engine.dispatch("risk_map", &chisel::json::Value::object(vec![("working_tree".into(), chisel::json::Value::Bool(true))])).unwrap();
+    engine
+        .dispatch(
+            "risk_map",
+            &chisel::json::Value::object(vec![(
+                "working_tree".into(),
+                chisel::json::Value::Bool(true),
+            )]),
+        )
+        .unwrap();
     assert!(engine.source_reads > 0);
 }
 
@@ -716,11 +1188,20 @@ fn auto_update_under_50_refreshes() {
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     fs::write(dir.join("src/b.py"), "def b():\n    return 2\n").unwrap();
-    let result = engine.dispatch("diff_impact", &chisel::json::Value::object(vec![
-        ("auto_update".into(), chisel::json::Value::Bool(true)),
-    ])).unwrap();
+    let result = engine
+        .dispatch(
+            "diff_impact",
+            &chisel::json::Value::object(vec![(
+                "auto_update".into(),
+                chisel::json::Value::Bool(true),
+            )]),
+        )
+        .unwrap();
     let text = chisel::json::to_string(&result).unwrap();
-    assert!(!text.contains("stale_db"), "auto_update returned the pre-update body: {text}");
+    assert!(
+        !text.contains("stale_db"),
+        "auto_update returned the pre-update body: {text}"
+    );
     assert!(!text.contains("auto_update_skip_reason"), "{text}");
     let snap = plain_snapshot(&store.join("store"));
     assert!(snap.contains("src/b.py"), "{snap}");
@@ -733,7 +1214,11 @@ fn source_only_update_keeps_untouched_test_edges() {
     fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("src/a.py"), "def a():\n    return 1\n").unwrap();
     fs::write(dir.join("src/b.py"), "def b():\n    return 2\n").unwrap();
-    fs::write(dir.join("tests/test_b.py"), "from src.b import b\n\ndef test_b():\n    assert b() == 2\n").unwrap();
+    fs::write(
+        dir.join("tests/test_b.py"),
+        "from src.b import b\n\ndef test_b():\n    assert b() == 2\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
@@ -745,10 +1230,20 @@ fn source_only_update_keeps_untouched_test_edges() {
     fs::write(dir.join("src/a.py"), "def a():\n    return 3\n").unwrap();
     let update = engine.update().unwrap();
     let text = chisel::json::to_string(&update).unwrap();
-    assert!(text.contains("\"edge_rebuild_skipped\":true") || text.contains("\"edge_rebuild_skipped\": true"), "{text}");
-    assert_eq!(engine.source_reads, 0, "untouched test file was opened during update");
+    assert!(
+        text.contains("\"edge_rebuild_skipped\":true")
+            || text.contains("\"edge_rebuild_skipped\": true"),
+        "{text}"
+    );
+    assert_eq!(
+        engine.source_reads, 0,
+        "untouched test file was opened during update"
+    );
     let after = plain_snapshot(&store.join("store"));
-    assert!(after.contains("tests/test_b.py:test_b"), "test edge disappeared: {after}");
+    assert!(
+        after.contains("tests/test_b.py:test_b"),
+        "test edge disappeared: {after}"
+    );
 }
 
 #[test]
@@ -765,19 +1260,38 @@ fn commit_after_dirty_analyze_replaces_blame() {
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     let before = plain_snapshot(&store.join("store"));
-    assert!(before.contains("Not Committed Yet"), "dirty analyze did not record uncommitted blame: {before}");
+    assert!(
+        before.contains("Not Committed Yet"),
+        "dirty analyze did not record uncommitted blame: {before}"
+    );
     commit_all(&dir, "commit dirty");
     let log = Arc::new(Mutex::new(Vec::new()));
     engine.set_git_runner(recording_runner(Arc::clone(&log)));
     engine.update().unwrap();
     let spawns = log.lock().unwrap().clone();
-    let blames: Vec<_> = spawns.iter().filter(|s| s.contains("blame") && s.contains("src/a.py")).cloned().collect();
-    assert!(blames.len() <= 1, "update blamed src/a.py more than once: {spawns:?}");
-    let owned = engine.dispatch("ownership", &chisel::json::Value::object(vec![
-        ("file_path".into(), chisel::json::Value::String("src/a.py".into())),
-    ])).unwrap();
+    let blames: Vec<_> = spawns
+        .iter()
+        .filter(|s| s.contains("blame") && s.contains("src/a.py"))
+        .cloned()
+        .collect();
+    assert!(
+        blames.len() <= 1,
+        "update blamed src/a.py more than once: {spawns:?}"
+    );
+    let owned = engine
+        .dispatch(
+            "ownership",
+            &chisel::json::Value::object(vec![(
+                "file_path".into(),
+                chisel::json::Value::String("src/a.py".into()),
+            )]),
+        )
+        .unwrap();
     let rows = owned.as_array().expect("ownership rows");
-    let line_count: i64 = rows.iter().map(|row| row.get("line_count").and_then(|v| v.as_i64()).unwrap_or(0)).sum();
+    let line_count: i64 = rows
+        .iter()
+        .map(|row| row.get("line_count").and_then(|v| v.as_i64()).unwrap_or(0))
+        .sum();
     assert_eq!(line_count, line_len, "{owned:?}");
     let text = chisel::json::to_string(&owned).unwrap();
     assert!(!text.contains("Not Committed Yet"), "{text}");
@@ -793,7 +1307,11 @@ fn unit_churn_count(snap: &str, file: &str) -> usize {
         .iter()
         .filter(|row| {
             row.get("file_path").and_then(|v| v.as_str()) == Some(file)
-                && !row.get("unit_name").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+                && !row
+                    .get("unit_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .is_empty()
         })
         .count()
 }
@@ -805,42 +1323,78 @@ fn renamed_source_drops_stale_edges_and_replaces_unit_churn() {
     fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("src/a.py"), "def a():\n    return 1\n").unwrap();
     fs::write(dir.join("src/b.py"), "def b():\n    return 2\n").unwrap();
-    fs::write(dir.join("tests/test_a.py"), "from src.a import a\n\ndef test_a():\n    assert a() == 1\n").unwrap();
-    fs::write(dir.join("tests/test_b.py"), "from src.b import b\n\ndef test_b():\n    assert b() == 2\n").unwrap();
+    fs::write(
+        dir.join("tests/test_a.py"),
+        "from src.a import a\n\ndef test_a():\n    assert a() == 1\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tests/test_b.py"),
+        "from src.b import b\n\ndef test_b():\n    assert b() == 2\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     let analyzed = plain_snapshot(&store.join("store"));
-    assert!(analyzed.contains("\"code_id\":\"src/a.py:a:function\""), "{analyzed}");
+    assert!(
+        analyzed.contains("\"code_id\":\"src/a.py:a:function\""),
+        "{analyzed}"
+    );
     let before_units = unit_churn_count(&analyzed, "src/a.py");
     assert!(before_units >= 1, "{analyzed}");
     fs::write(dir.join("src/a.py"), "def a():\n    return 3\n").unwrap();
     engine.update().unwrap();
     let same_name = plain_snapshot(&store.join("store"));
-    assert_eq!(unit_churn_count(&same_name, "src/a.py"), before_units, "unit churn rows stacked: {same_name}");
+    assert_eq!(
+        unit_churn_count(&same_name, "src/a.py"),
+        before_units,
+        "unit churn rows stacked: {same_name}"
+    );
     fs::write(dir.join("src/a.py"), "def a():\n    return 4\n").unwrap();
     engine.update().unwrap();
     let second = plain_snapshot(&store.join("store"));
-    assert_eq!(unit_churn_count(&second, "src/a.py"), before_units, "second update stacked unit churn: {second}");
+    assert_eq!(
+        unit_churn_count(&second, "src/a.py"),
+        before_units,
+        "second update stacked unit churn: {second}"
+    );
     engine.source_reads = 0;
     fs::write(dir.join("src/a.py"), "def renamed():\n    return 1\n").unwrap();
     let update = engine.update().unwrap();
     let text = chisel::json::to_string(&update).unwrap();
-    assert!(!text.contains("\"edge_rebuild_skipped\":true") && !text.contains("\"edge_rebuild_skipped\": true"), "{text}");
+    assert!(
+        !text.contains("\"edge_rebuild_skipped\":true")
+            && !text.contains("\"edge_rebuild_skipped\": true"),
+        "{text}"
+    );
     let after = plain_snapshot(&store.join("store"));
-    assert!(!after.contains("src/a.py:a:function"), "stale edge target survived: {after}");
+    assert!(
+        !after.contains("src/a.py:a:function"),
+        "stale edge target survived: {after}"
+    );
     assert!(after.contains("src/a.py:renamed:function"), "{after}");
-    assert!(after.contains("\"code_id\":\"src/b.py:b:function\""), "unrelated edge was dropped: {after}");
+    assert!(
+        after.contains("\"code_id\":\"src/b.py:b:function\""),
+        "unrelated edge was dropped: {after}"
+    );
     assert!(engine.source_reads > 0, "covering test was not rematched");
     let covering_reads = engine.source_reads;
     engine.source_reads = 0;
     fs::write(dir.join("src/b.py"), "def b():\n    return 9\n").unwrap();
     engine.update().unwrap();
     let touched_b = plain_snapshot(&store.join("store"));
-    assert!(touched_b.contains("\"code_id\":\"src/b.py:b:function\""), "{touched_b}");
-    assert!(engine.source_reads > 0 && engine.source_reads <= covering_reads, "untouched test_a was reread: {}", engine.source_reads);
+    assert!(
+        touched_b.contains("\"code_id\":\"src/b.py:b:function\""),
+        "{touched_b}"
+    );
+    assert!(
+        engine.source_reads > 0 && engine.source_reads <= covering_reads,
+        "untouched test_a was reread: {}",
+        engine.source_reads
+    );
 }
 
 #[test]
@@ -858,8 +1412,14 @@ fn update_recomputes_co_changes_after_new_commit() {
     commit_all(&dir, "pair");
     engine.update().unwrap();
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("src/a.py") && snap.contains("src/b.py"), "{snap}");
-    assert!(snap.contains("\"co_commit_count\""), "new commit did not recompute co_changes: {snap}");
+    assert!(
+        snap.contains("src/a.py") && snap.contains("src/b.py"),
+        "{snap}"
+    );
+    assert!(
+        snap.contains("\"co_commit_count\""),
+        "new commit did not recompute co_changes: {snap}"
+    );
 }
 
 #[test]
@@ -869,23 +1429,43 @@ fn impact_emits_co_change_and_import_graph() {
     fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("src/a.py"), "def a():\n    return 1\n").unwrap();
     fs::write(dir.join("src/b.py"), "def b():\n    return 2\n").unwrap();
-    fs::write(dir.join("tests/test_b.py"), "from src.b import b\n\ndef test_b():\n    assert b() == 2\n").unwrap();
+    fs::write(
+        dir.join("tests/test_b.py"),
+        "from src.b import b\n\ndef test_b():\n    assert b() == 2\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "coupled");
-    fs::write(dir.join("src/c.py"), "from src.a import a\n\ndef c():\n    return a()\n").unwrap();
-    fs::write(dir.join("tests/test_c.py"), "from src.c import c\n\ndef test_c():\n    assert c() == 1\n").unwrap();
+    fs::write(
+        dir.join("src/c.py"),
+        "from src.a import a\n\ndef c():\n    return a()\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tests/test_c.py"),
+        "from src.c import c\n\ndef test_c():\n    assert c() == 1\n",
+    )
+    .unwrap();
     commit_all(&dir, "importer");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    let args = chisel::json::Value::object(vec![
-        ("files".into(), chisel::json::Value::Array(vec![chisel::json::Value::String("src/a.py".into())])),
-    ]);
+    let args = chisel::json::Value::object(vec![(
+        "files".into(),
+        chisel::json::Value::Array(vec![chisel::json::Value::String("src/a.py".into())]),
+    )]);
     let result = engine.dispatch("impact", &args).unwrap();
     let text = chisel::json::to_string(&result).unwrap();
-    assert!(text.contains("\"source\":\"co_change\"") || text.contains("\"source\": \"co_change\""), "{text}");
+    assert!(
+        text.contains("\"source\":\"co_change\"") || text.contains("\"source\": \"co_change\""),
+        "{text}"
+    );
     assert!(text.contains("test_b"), "{text}");
-    assert!(text.contains("\"source\":\"import_graph\"") || text.contains("\"source\": \"import_graph\""), "{text}");
+    assert!(
+        text.contains("\"source\":\"import_graph\"")
+            || text.contains("\"source\": \"import_graph\""),
+        "{text}"
+    );
     assert!(text.contains("test_c"), "{text}");
 }
 
@@ -895,22 +1475,41 @@ fn suggest_without_edges_uses_fallback_and_untracked_uses_working_tree() {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("src/lonely.py"), "def lonely():\n    return 1\n").unwrap();
-    fs::write(dir.join("tests/test_widget.py"), "def test_widget():\n    assert True\n").unwrap();
+    fs::write(
+        dir.join("tests/test_widget.py"),
+        "def test_widget():\n    assert True\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    let suggest = engine.dispatch("suggest_tests", &chisel::json::Value::object(vec![
-        ("file_path".into(), chisel::json::Value::String("src/lonely.py".into())),
-    ])).unwrap();
+    let suggest = engine
+        .dispatch(
+            "suggest_tests",
+            &chisel::json::Value::object(vec![(
+                "file_path".into(),
+                chisel::json::Value::String("src/lonely.py".into()),
+            )]),
+        )
+        .unwrap();
     let text = chisel::json::to_string(&suggest).unwrap();
-    assert!(text.contains("\"source\":\"fallback\"") || text.contains("\"source\": \"fallback\""), "{text}");
+    assert!(
+        text.contains("\"source\":\"fallback\"") || text.contains("\"source\": \"fallback\""),
+        "{text}"
+    );
     fs::write(dir.join("src/widget.py"), "def widget():\n    return 1\n").unwrap();
     engine.update().unwrap();
-    let diff = engine.dispatch("diff_impact", &chisel::json::Value::object(vec![])).unwrap();
+    let diff = engine
+        .dispatch("diff_impact", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let text = chisel::json::to_string(&diff).unwrap();
-    assert!(text.contains("\"source\":\"working_tree\"") || text.contains("\"source\": \"working_tree\""), "{text}");
+    assert!(
+        text.contains("\"source\":\"working_tree\"")
+            || text.contains("\"source\": \"working_tree\""),
+        "{text}"
+    );
 }
 
 #[test]
@@ -919,22 +1518,46 @@ fn suggest_tests_reads_disk_only_when_working_tree() {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("src/a.py"), "def a():\n    return 1\n").unwrap();
-    fs::write(dir.join("tests/test_a.py"), "from src.a import a\n\ndef test_a():\n    assert a() == 1\n").unwrap();
+    fs::write(
+        dir.join("tests/test_a.py"),
+        "from src.a import a\n\ndef test_a():\n    assert a() == 1\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     engine.source_reads = 0;
-    engine.dispatch("suggest_tests", &chisel::json::Value::object(vec![
-        ("file_path".into(), chisel::json::Value::String("src/a.py".into())),
-    ])).unwrap();
-    assert_eq!(engine.source_reads, 0, "suggest_tests read test sources without working_tree");
-    engine.dispatch("suggest_tests", &chisel::json::Value::object(vec![
-        ("file_path".into(), chisel::json::Value::String("src/a.py".into())),
-        ("working_tree".into(), chisel::json::Value::Bool(true)),
-    ])).unwrap();
-    assert!(engine.source_reads > 0, "working_tree suggest_tests did not read test sources");
+    engine
+        .dispatch(
+            "suggest_tests",
+            &chisel::json::Value::object(vec![(
+                "file_path".into(),
+                chisel::json::Value::String("src/a.py".into()),
+            )]),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.source_reads, 0,
+        "suggest_tests read test sources without working_tree"
+    );
+    engine
+        .dispatch(
+            "suggest_tests",
+            &chisel::json::Value::object(vec![
+                (
+                    "file_path".into(),
+                    chisel::json::Value::String("src/a.py".into()),
+                ),
+                ("working_tree".into(), chisel::json::Value::Bool(true)),
+            ]),
+        )
+        .unwrap();
+    assert!(
+        engine.source_reads > 0,
+        "working_tree suggest_tests did not read test sources"
+    );
 }
 
 #[test]
@@ -943,7 +1566,11 @@ fn shards_toml_expands_dir_glob_on_open() {
     fs::create_dir_all(dir.join("packages/web")).unwrap();
     fs::create_dir_all(dir.join("packages/api")).unwrap();
     fs::create_dir_all(dir.join(".chisel")).unwrap();
-    fs::write(dir.join(".chisel/shards.toml"), "shards = [\"packages/*\"]\n").unwrap();
+    fs::write(
+        dir.join(".chisel/shards.toml"),
+        "shards = [\"packages/*\"]\n",
+    )
+    .unwrap();
     fs::write(dir.join("packages/web/a.py"), "def a():\n    return 1\n").unwrap();
     fs::write(dir.join("packages/api/b.py"), "def b():\n    return 2\n").unwrap();
     init_repo(&dir);
@@ -959,8 +1586,14 @@ fn shards_toml_expands_dir_glob_on_open() {
     assert!(names.iter().any(|name| name == "packages/web"), "{names:?}");
     assert!(names.iter().any(|name| name == "packages/api"), "{names:?}");
     engine.analyze().unwrap();
-    assert!(store.join("shards/packages/web/store").exists(), "web shard store missing");
-    assert!(store.join("shards/packages/api/store").exists(), "api shard store missing");
+    assert!(
+        store.join("shards/packages/web/store").exists(),
+        "web shard store missing"
+    );
+    assert!(
+        store.join("shards/packages/api/store").exists(),
+        "api shard store missing"
+    );
 }
 
 #[test]
@@ -983,21 +1616,44 @@ fn unscoped_reads_aggregate_and_update_uses_longest_prefix() {
     let text = chisel::json::to_string(&risk).unwrap();
     assert!(text.contains("frontend/a.py"), "{text}");
     assert!(text.contains("frontend/web/w.py"), "{text}");
-    assert_eq!(risk.get("_meta").and_then(|m| m.get("cross_shard_test_edges")).and_then(|v| v.as_i64()), Some(0), "{text}");
-    let gaps = engine.dispatch("test_gaps", &chisel::json::Value::object(vec![])).unwrap();
+    assert_eq!(
+        risk.get("_meta")
+            .and_then(|m| m.get("cross_shard_test_edges"))
+            .and_then(|v| v.as_i64()),
+        Some(0),
+        "{text}"
+    );
+    let gaps = engine
+        .dispatch("test_gaps", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let gaps_text = chisel::json::to_string(&gaps).unwrap();
-    assert!(gaps_text.contains("frontend/a.py") && gaps_text.contains("frontend/web/w.py"), "{gaps_text}");
+    assert!(
+        gaps_text.contains("frontend/a.py") && gaps_text.contains("frontend/web/w.py"),
+        "{gaps_text}"
+    );
     fs::write(dir.join("frontend/web/w.py"), "def w():\n    return 9\n").unwrap();
     let update = engine.update().unwrap();
     let update_text = chisel::json::to_string(&update).unwrap();
-    assert!(update_text.contains("\"files_updated\":1") || update_text.contains("\"files_updated\": 1"), "{update_text}");
+    assert!(
+        update_text.contains("\"files_updated\":1") || update_text.contains("\"files_updated\": 1"),
+        "{update_text}"
+    );
     let web = plain_snapshot(&store.join("shards/frontend/web/store"));
     let front = plain_snapshot(&store.join("shards/frontend/store"));
     let root = fs::read_to_string(store.join("store")).unwrap_or_default();
     let new_hash = chisel::hash::sha256_hex(b"def w():\n    return 9\n");
-    assert!(web.contains("\"file_path\":\"frontend/web/w.py\"") && web.contains(&new_hash), "longest prefix did not store the updated file: {web}");
-    assert!(!front.contains("\"file_path\":\"frontend/web/w.py\""), "shorter prefix stored the longer-prefix file");
-    assert!(!root.contains("\"file_path\":\"frontend/web/w.py\""), "root snapshot stored a shard file");
+    assert!(
+        web.contains("\"file_path\":\"frontend/web/w.py\"") && web.contains(&new_hash),
+        "longest prefix did not store the updated file: {web}"
+    );
+    assert!(
+        !front.contains("\"file_path\":\"frontend/web/w.py\""),
+        "shorter prefix stored the longer-prefix file"
+    );
+    assert!(
+        !root.contains("\"file_path\":\"frontend/web/w.py\""),
+        "root snapshot stored a shard file"
+    );
     let diff = engine.diff_impact().unwrap();
     let diff_text = chisel::json::to_string(&diff).unwrap();
     assert!(!diff_text.contains("stale_db"), "{diff_text}");
@@ -1008,7 +1664,11 @@ fn git_pool_overlaps_at_most_eight_and_merges_in_path_order() {
     let dir = scratch("pool");
     fs::create_dir_all(dir.join("src")).unwrap();
     for i in 0..12 {
-        fs::write(dir.join(format!("src/f{i:02}.py")), format!("def f{i}():\n    return {i}\n")).unwrap();
+        fs::write(
+            dir.join(format!("src/f{i:02}.py")),
+            format!("def f{i}():\n    return {i}\n"),
+        )
+        .unwrap();
     }
     init_repo(&dir);
     commit_all(&dir, "init");
@@ -1019,7 +1679,11 @@ fn git_pool_overlaps_at_most_eight_and_merges_in_path_order() {
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     // The per-function spawn path, which files the history stream cannot replay still use.
     engine.history_stream = false;
-    engine.set_git_runner(overlap_runner(Arc::clone(&log), Arc::clone(&inflight), Arc::clone(&max_seen)));
+    engine.set_git_runner(overlap_runner(
+        Arc::clone(&log),
+        Arc::clone(&inflight),
+        Arc::clone(&max_seen),
+    ));
     engine.analyze().unwrap();
     let peak = max_seen.load(Ordering::SeqCst);
     assert!(peak > 1 && peak <= 8, "in-flight git peak {peak}");
@@ -1029,17 +1693,31 @@ fn git_pool_overlaps_at_most_eight_and_merges_in_path_order() {
     assert_eq!(logged, 12, "{spawns:?}");
     assert_eq!(blamed, 12, "{spawns:?}");
     let first = churn_signature(&plain_snapshot(&store.join("store")));
-    let file_rows = first.iter().filter(|row| row.contains("||") || row.split('|').nth(1).unwrap_or("x").is_empty()).count();
-    let unit_at = first.iter().position(|row| !row.split('|').nth(1).unwrap_or("").is_empty()).unwrap();
+    let file_rows = first
+        .iter()
+        .filter(|row| row.contains("||") || row.split('|').nth(1).unwrap_or("x").is_empty())
+        .count();
+    let unit_at = first
+        .iter()
+        .position(|row| !row.split('|').nth(1).unwrap_or("").is_empty())
+        .unwrap();
     assert!(file_rows >= 12, "{first:?}");
-    assert!(first[..unit_at].iter().all(|row| row.split('|').nth(1).unwrap_or("x").is_empty()));
+    assert!(first[..unit_at]
+        .iter()
+        .all(|row| row.split('|').nth(1).unwrap_or("x").is_empty()));
     max_seen.store(0, Ordering::SeqCst);
     engine.analyze().unwrap();
     let second = churn_signature(&plain_snapshot(&store.join("store")));
     assert_eq!(first, second);
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("\"branch_co_changes\":[]") || snap.contains("\"branch_co_changes\": []"), "{snap}");
-    assert!(snap.contains("branch_coupling_commits") && snap.contains("\"0\""), "{snap}");
+    assert!(
+        snap.contains("\"branch_co_changes\":[]") || snap.contains("\"branch_co_changes\": []"),
+        "{snap}"
+    );
+    assert!(
+        snap.contains("branch_coupling_commits") && snap.contains("\"0\""),
+        "{snap}"
+    );
 }
 
 fn commit_as(dir: &Path, msg: &str, author: &str, date: &str) {
@@ -1068,7 +1746,12 @@ fn feature_branch_co_change_feeds_risk_and_matches_python() {
         let author = if i % 2 == 0 { "Ada" } else { "Bea" };
         let text = fs::read_to_string(dir.join("src/c.py")).unwrap();
         fs::write(dir.join("src/c.py"), format!("{text}\n# {i}\n")).unwrap();
-        commit_as(&dir, &format!("c{i}"), author, &format!("2024-03-{:02}T00:00:00+00:00", i + 1));
+        commit_as(
+            &dir,
+            &format!("c{i}"),
+            author,
+            &format!("2024-03-{:02}T00:00:00+00:00", i + 1),
+        );
     }
     git(&dir, &["checkout", "-b", "feature"]);
     fs::write(dir.join("src/a.py"), "def a():\n    return 1\n").unwrap();
@@ -1087,9 +1770,16 @@ fn feature_branch_co_change_feeds_risk_and_matches_python() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert!(analyze.status.success(), "{}", String::from_utf8_lossy(&analyze.stderr));
+    assert!(
+        analyze.status.success(),
+        "{}",
+        String::from_utf8_lossy(&analyze.stderr)
+    );
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("\"file_a\":\"src/a.py\"") && snap.contains("\"file_b\":\"src/b.py\""), "{snap}");
+    assert!(
+        snap.contains("\"file_a\":\"src/a.py\"") && snap.contains("\"file_b\":\"src/b.py\""),
+        "{snap}"
+    );
     let risk = Command::new(bin)
         .args(["risk-map", "--project-dir"])
         .arg(&dir)
@@ -1100,9 +1790,14 @@ fn feature_branch_co_change_feeds_risk_and_matches_python() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert!(risk.status.success(), "{}", String::from_utf8_lossy(&risk.stderr));
+    assert!(
+        risk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&risk.stderr)
+    );
     let got = chisel::json::parse(&String::from_utf8_lossy(&risk.stdout)).unwrap();
-    let mut want = chisel::json::parse(include_str!("fixtures/oracle/feature-risk-map.json")).unwrap();
+    let mut want =
+        chisel::json::parse(include_str!("fixtures/oracle/feature-risk-map.json")).unwrap();
     if let Some(chisel::json::Value::Array(rows)) = want.get_mut("files") {
         for row in rows.iter_mut() {
             *row = chisel::impact::compact_risk_row(row);
@@ -1126,25 +1821,71 @@ require(flag ? './prod' : './dev');\n\
 new Function('return require(\"x\")');\n\
 function add() { return 1; }\n";
     let units = chisel::extract::extract_code_units("src/calc.test.js", src);
-    let kinds: Vec<(String, String)> = units.iter().map(|u| (u.name.clone(), u.unit_type.clone())).collect();
-    assert!(kinds.iter().any(|(n, t)| n == "suite" && t == "test_suite"), "{kinds:?}");
-    assert!(kinds.iter().any(|(n, t)| n == "one" && t == "test_case"), "{kinds:?}");
-    assert!(kinds.iter().any(|(n, t)| n == "two" && t == "test_case"), "{kinds:?}");
+    let kinds: Vec<(String, String)> = units
+        .iter()
+        .map(|u| (u.name.clone(), u.unit_type.clone()))
+        .collect();
+    assert!(
+        kinds.iter().any(|(n, t)| n == "suite" && t == "test_suite"),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|(n, t)| n == "one" && t == "test_case"),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|(n, t)| n == "two" && t == "test_case"),
+        "{kinds:?}"
+    );
     let deps = chisel::extract::extract_deps("src/calc.test.js", src);
-    assert!(deps.iter().any(|d| d.dep_type == "tainted_import" && (d.confidence - 1.0).abs() < 1e-9 && d.module_path.as_deref() == Some("./calc")), "{deps:?}");
-    assert!(deps.iter().any(|d| d.name == "require(unknownName)" && (d.confidence - 0.3).abs() < 1e-9), "{deps:?}");
-    assert!(deps.iter().any(|d| (d.confidence - 0.4).abs() < 1e-9 && d.module_path.as_deref() == Some("./${name}")), "{deps:?}");
-    assert!(deps.iter().any(|d| (d.confidence - 0.2).abs() < 1e-9 && d.name.contains('+')), "{deps:?}");
-    assert!(deps.iter().any(|d| (d.confidence - 0.3).abs() < 1e-9 && d.module_path.as_deref() == Some("./prod|./dev")), "{deps:?}");
-    assert!(deps.iter().any(|d| d.dep_type == "eval_import" && d.confidence == 0.0), "{deps:?}");
+    assert!(
+        deps.iter().any(|d| d.dep_type == "tainted_import"
+            && (d.confidence - 1.0).abs() < 1e-9
+            && d.module_path.as_deref() == Some("./calc")),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter()
+            .any(|d| d.name == "require(unknownName)" && (d.confidence - 0.3).abs() < 1e-9),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter()
+            .any(|d| (d.confidence - 0.4).abs() < 1e-9
+                && d.module_path.as_deref() == Some("./${name}")),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter()
+            .any(|d| (d.confidence - 0.2).abs() < 1e-9 && d.name.contains('+')),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter().any(|d| (d.confidence - 0.3).abs() < 1e-9
+            && d.module_path.as_deref() == Some("./prod|./dev")),
+        "{deps:?}"
+    );
+    assert!(
+        deps.iter()
+            .any(|d| d.dep_type == "eval_import" && d.confidence == 0.0),
+        "{deps:?}"
+    );
     let frozen = chisel::json::parse(include_str!("fixtures/oracle/jest-deps.json")).unwrap();
     let rows = frozen.as_array().unwrap();
     for row in rows {
         let ty = row.get("dep_type").and_then(|v| v.as_str()).unwrap_or("");
-        let conf = row.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0);
-        let module = row.get("module_path").and_then(|v| v.as_str()).unwrap_or("");
+        let conf = row
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
+        let module = row
+            .get("module_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         assert!(
-            deps.iter().any(|d| d.dep_type == ty && (d.confidence - conf).abs() < 1e-9 && d.module_path.clone().unwrap_or_default() == module),
+            deps.iter().any(|d| d.dep_type == ty
+                && (d.confidence - conf).abs() < 1e-9
+                && d.module_path.clone().unwrap_or_default() == module),
             "missing frozen dep {ty} {conf} {module} in {deps:?}"
         );
     }
@@ -1155,34 +1896,64 @@ fn record_result_changes_failure_rate_and_instability() {
     let dir = scratch("fail");
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join("tests")).unwrap();
-    fs::write(dir.join("src/calc.py"), "def add(a, b):\n    return a + b\n").unwrap();
-    fs::write(dir.join("tests/test_calc.py"), "from src.calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n").unwrap();
+    fs::write(
+        dir.join("src/calc.py"),
+        "def add(a, b):\n    return a + b\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tests/test_calc.py"),
+        "from src.calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     let before = engine.suggest_tests("src/calc.py").unwrap();
-    let row = before.as_array().and_then(|a| a.first()).expect("suggestion");
-    let tid = row.get("test_id").and_then(|v| v.as_str()).unwrap().to_string();
+    let row = before
+        .as_array()
+        .and_then(|a| a.first())
+        .expect("suggestion");
+    let tid = row
+        .get("test_id")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
     let before_rel = row.get("relevance").and_then(|v| v.as_f64()).unwrap();
     assert!(before_rel > 0.0, "{before_rel}");
     assert_eq!(row.get("failure_rate").and_then(|v| v.as_f64()), Some(0.0));
     engine.record_result(&tid, false).unwrap();
     let after = engine.suggest_tests("src/calc.py").unwrap();
-    let again = after.as_array().unwrap().iter().find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some(tid.as_str())).unwrap();
+    let again = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some(tid.as_str()))
+        .unwrap();
     let after_rel = again.get("relevance").and_then(|v| v.as_f64()).unwrap();
-    assert!((again.get("failure_rate").and_then(|v| v.as_f64()).unwrap() - 1.0).abs() < 1e-9, "{again:?}");
+    assert!(
+        (again.get("failure_rate").and_then(|v| v.as_f64()).unwrap() - 1.0).abs() < 1e-9,
+        "{again:?}"
+    );
     assert!(after_rel > before_rel, "{before_rel} -> {after_rel}");
     let risk = engine.risk_map().unwrap();
     let text = chisel::json::to_string(&risk).unwrap();
-    assert!(text.contains("\"test_instability\":1") || text.contains("\"test_instability\": 1"), "{text}");
+    assert!(
+        text.contains("\"test_instability\":1") || text.contains("\"test_instability\": 1"),
+        "{text}"
+    );
 }
 
 #[cfg(unix)]
 fn write_exec(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
-    let status = Command::new("chmod").args(["+x"]).arg(path).status().unwrap();
+    let status = Command::new("chmod")
+        .args(["+x"])
+        .arg(path)
+        .status()
+        .unwrap();
     assert!(status.success());
 }
 
@@ -1214,23 +1985,43 @@ fn extractor_failure_falls_back_and_success_replaces_units() {
     };
     let failed = run(&bad, &dir.join("bad-store"));
     let failed_out = String::from_utf8_lossy(&failed.stdout);
-    assert!(failed.status.success(), "{}", String::from_utf8_lossy(&failed.stderr));
+    assert!(
+        failed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
     assert!(failed_out.contains("extractor_warnings"), "{failed_out}");
-    assert!(failed_out.contains("CHISEL_EXTRACTOR failed"), "{failed_out}");
+    assert!(
+        failed_out.contains("CHISEL_EXTRACTOR failed"),
+        "{failed_out}"
+    );
     let snap = plain_snapshot(&dir.join("bad-store/store"));
-    assert!(snap.contains("\"name\":\"a\""), "builtin fallback missing: {snap}");
+    assert!(
+        snap.contains("\"name\":\"a\""),
+        "builtin fallback missing: {snap}"
+    );
     let junk = run(&nope, &dir.join("nope-store"));
     let junk_out = String::from_utf8_lossy(&junk.stdout);
-    assert!(junk.status.success() && junk_out.contains("bad JSON"), "{junk_out}");
+    assert!(
+        junk.status.success() && junk_out.contains("bad JSON"),
+        "{junk_out}"
+    );
     let snap = plain_snapshot(&dir.join("nope-store/store"));
     assert!(snap.contains("\"name\":\"a\""), "{snap}");
     let custom = run(&ok, &dir.join("ok-store"));
-    assert!(custom.status.success(), "{}", String::from_utf8_lossy(&custom.stderr));
+    assert!(
+        custom.status.success(),
+        "{}",
+        String::from_utf8_lossy(&custom.stderr)
+    );
     let custom_out = String::from_utf8_lossy(&custom.stdout);
     assert!(!custom_out.contains("extractor_warnings"), "{custom_out}");
     let snap = plain_snapshot(&dir.join("ok-store/store"));
     assert!(snap.contains("from_extractor"), "{snap}");
-    assert!(!snap.contains("\"name\":\"a\""), "builtin unit leaked: {snap}");
+    assert!(
+        !snap.contains("\"name\":\"a\""),
+        "builtin unit leaked: {snap}"
+    );
 }
 
 #[cfg(unix)]
@@ -1245,12 +2036,22 @@ fn extensions_toml_runs_an_external_program_without_an_env_var() {
         &script,
         "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '[{\"name\":\"from_toml\",\"unit_type\":\"function\",\"line_start\":1,\"line_end\":2}]'\n",
     );
-    fs::write(dir.join(".chisel/extensions.toml"), "[tools]\nextractor = \"tools/extract.sh\"\n").unwrap();
+    fs::write(
+        dir.join(".chisel/extensions.toml"),
+        "[tools]\nextractor = \"tools/extract.sh\"\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let bin = env!("CARGO_BIN_EXE_chisel");
     let out = Command::new(bin)
-        .args(["analyze", ".", "--allow-repo-extractor", "--json", "--project-dir"])
+        .args([
+            "analyze",
+            ".",
+            "--allow-repo-extractor",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&dir)
         .arg("--storage-dir")
         .arg(dir.join("store"))
@@ -1258,7 +2059,11 @@ fn extensions_toml_runs_an_external_program_without_an_env_var() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("extractor_warnings"), "{text}");
     let snap = plain_snapshot(&dir.join("store/store"));
@@ -1276,7 +2081,11 @@ fn repo_extractor_is_skipped_unless_allowed() {
     let body = format!("#!/bin/sh\ncat >/dev/null\nprintf ran > '{}'\nprintf '%s\\n' '[{{\"name\":\"x\",\"unit_type\":\"function\",\"line_start\":1,\"line_end\":1}}]'\n", marker.display());
     write_exec(&script, &body);
     fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
-    fs::write(dir.join(".chisel/extensions.toml"), "[tools]\nextractor = \"run.sh\"\n").unwrap();
+    fs::write(
+        dir.join(".chisel/extensions.toml"),
+        "[tools]\nextractor = \"run.sh\"\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let bin = env!("CARGO_BIN_EXE_chisel");
@@ -1288,7 +2097,11 @@ fn repo_extractor_is_skipped_unless_allowed() {
         .env_remove("CHISEL_EXTRACTOR")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("repo extractor skipped"), "{text}");
     assert!(!marker.exists(), "default analyze ran the repo program");
@@ -1305,14 +2118,23 @@ fn diff_ref_starting_with_dash_does_not_reach_git() {
     let marker = dir.join("pwn.txt");
     let bin = env!("CARGO_BIN_EXE_chisel");
     let out = Command::new(bin)
-        .args(["diff-impact", "--ref", &format!("--output={}", marker.display()), "--project-dir"])
+        .args([
+            "diff-impact",
+            "--ref",
+            &format!("--output={}", marker.display()),
+            "--project-dir",
+        ])
         .arg(&dir)
         .arg("--storage-dir")
         .arg(dir.join("store"))
         .arg("--json")
         .output()
         .unwrap();
-    assert!(!out.status.success() || String::from_utf8_lossy(&out.stdout).contains("error"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(
+        !out.status.success() || String::from_utf8_lossy(&out.stdout).contains("error"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     assert!(!marker.exists(), "git created {}", marker.display());
 }
 
@@ -1330,11 +2152,19 @@ fn update_drops_deleted_and_renamed_files() {
     engine.analyze().unwrap();
     fs::remove_file(dir.join("b.py")).unwrap();
     fs::rename(dir.join("a.py"), dir.join("a2.py")).unwrap();
-    fs::write(dir.join("tests/test_ab.py"), "from a2 import a\n\ndef test_a():\n    assert a() == 1\n").unwrap();
+    fs::write(
+        dir.join("tests/test_ab.py"),
+        "from a2 import a\n\ndef test_a():\n    assert a() == 1\n",
+    )
+    .unwrap();
     commit_all(&dir, "rename");
     let summary = engine.update().unwrap();
     let text = chisel::json::to_string(&summary).unwrap();
-    assert!(!text.contains("\"edge_rebuild_skipped\": true") && !text.contains("\"edge_rebuild_skipped\":true"), "{text}");
+    assert!(
+        !text.contains("\"edge_rebuild_skipped\": true")
+            && !text.contains("\"edge_rebuild_skipped\":true"),
+        "{text}"
+    );
     let snap = plain_snapshot(&store.join("store"));
     assert!(snap.contains("a2.py"), "{snap}");
     assert!(!snap.contains("\"file_path\":\"a.py\""), "{text} {snap}");
@@ -1346,13 +2176,27 @@ fn update_drops_deleted_and_renamed_files() {
     fresh.analyze().unwrap();
     let fresh_snap = chisel::json::parse(&plain_snapshot(&dir.join("fresh/store"))).unwrap();
     let edge_set = |doc: &chisel::json::Value| {
-        let mut ids: Vec<String> = doc.get("test_edges").and_then(|v| v.as_array()).unwrap().iter().map(|e| {
-            format!("{}|{}", e.get("test_id").and_then(|v| v.as_str()).unwrap_or(""), e.get("code_id").and_then(|v| v.as_str()).unwrap_or(""))
-        }).collect();
+        let mut ids: Vec<String> = doc
+            .get("test_edges")
+            .and_then(|v| v.as_array())
+            .unwrap()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{}|{}",
+                    e.get("test_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    e.get("code_id").and_then(|v| v.as_str()).unwrap_or("")
+                )
+            })
+            .collect();
         ids.sort();
         ids
     };
-    assert_eq!(edge_set(&doc), edge_set(&fresh_snap), "update edges\n{snap}");
+    assert_eq!(
+        edge_set(&doc),
+        edge_set(&fresh_snap),
+        "update edges\n{snap}"
+    );
 }
 
 #[test]
@@ -1366,7 +2210,10 @@ fn lock_check_reloads_a_lock_taken_by_another_handle() {
     first.analyze().unwrap();
     let mut second = chisel::Engine::open(&dir, Some(&store)).unwrap();
     let args = chisel::json::Value::object(vec![
-        ("file_path".into(), chisel::json::Value::String("a.py".into())),
+        (
+            "file_path".into(),
+            chisel::json::Value::String("a.py".into()),
+        ),
         ("agent_id".into(), chisel::json::Value::String("ada".into())),
         ("ttl".into(), chisel::json::Value::Int(60)),
     ]);
@@ -1391,20 +2238,31 @@ fn tool_argument_cannot_run_a_repo_extractor() {
     let body = format!("#!/bin/sh\ncat >/dev/null\nprintf ran > '{}'\nprintf '%s\\n' '[{{\"name\":\"x\",\"unit_type\":\"function\",\"line_start\":1,\"line_end\":1}}]'\n", marker.display());
     write_exec(&script, &body);
     fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
-    fs::write(dir.join(".chisel/extensions.toml"), "extractor = \"run.sh\"\n").unwrap();
+    fs::write(
+        dir.join(".chisel/extensions.toml"),
+        "extractor = \"run.sh\"\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let mut engine = chisel::Engine::open(&dir, Some(&dir.join("store"))).unwrap();
-    let args = chisel::json::Value::object(vec![
-        ("allow_repo_extractor".into(), chisel::json::Value::Bool(true)),
-    ]);
+    let args = chisel::json::Value::object(vec![(
+        "allow_repo_extractor".into(),
+        chisel::json::Value::Bool(true),
+    )]);
     let out = engine.dispatch("analyze", &args).unwrap();
     let text = chisel::json::to_string(&out).unwrap();
     assert!(text.contains("repo extractor skipped"), "{text}");
     assert!(!marker.exists());
     let bin = env!("CARGO_BIN_EXE_chisel");
     let allowed = Command::new(bin)
-        .args(["analyze", ".", "--allow-repo-extractor", "--json", "--project-dir"])
+        .args([
+            "analyze",
+            ".",
+            "--allow-repo-extractor",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&dir)
         .arg("--storage-dir")
         .arg(dir.join("allowed"))
@@ -1412,7 +2270,11 @@ fn tool_argument_cannot_run_a_repo_extractor() {
         .env_remove("CHISEL_EXTRACTOR")
         .output()
         .unwrap();
-    assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stderr));
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
     assert!(marker.exists(), "cli opt-in did not run the extractor");
 }
 
@@ -1428,34 +2290,66 @@ fn repo_extractor_outside_the_project_is_rejected() {
     let body = format!("#!/bin/sh\ncat >/dev/null\nprintf ran > '{}'\nprintf '%s\\n' '[{{\"name\":\"x\",\"unit_type\":\"function\",\"line_start\":1,\"line_end\":1}}]'\n", marker.display());
     write_exec(&script, &body);
     fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
-    fs::write(dir.join(".chisel/extensions.toml"), format!("extractor = \"{}\"\n", script.display())).unwrap();
+    fs::write(
+        dir.join(".chisel/extensions.toml"),
+        format!("extractor = \"{}\"\n", script.display()),
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let bin = env!("CARGO_BIN_EXE_chisel");
     let out = Command::new(bin)
-        .args(["analyze", ".", "--allow-repo-extractor", "--json", "--project-dir"])
+        .args([
+            "analyze",
+            ".",
+            "--allow-repo-extractor",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&dir)
         .arg("--storage-dir")
         .arg(dir.join("store"))
         .env_remove("CHISEL_EXTRACTOR")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("must stay inside the project"), "{text}");
     assert!(!marker.exists());
     std::os::unix::fs::symlink(&script, dir.join("tools/link.sh")).unwrap();
-    fs::write(dir.join(".chisel/extensions.toml"), "extractor = \"tools/link.sh\"\n").unwrap();
+    fs::write(
+        dir.join(".chisel/extensions.toml"),
+        "extractor = \"tools/link.sh\"\n",
+    )
+    .unwrap();
     let linked = Command::new(bin)
-        .args(["analyze", ".", "--allow-repo-extractor", "--json", "--project-dir"])
+        .args([
+            "analyze",
+            ".",
+            "--allow-repo-extractor",
+            "--json",
+            "--project-dir",
+        ])
         .arg(&dir)
         .arg("--storage-dir")
         .arg(dir.join("link-store"))
         .env_remove("CHISEL_EXTRACTOR")
         .output()
         .unwrap();
-    assert!(linked.status.success(), "{}", String::from_utf8_lossy(&linked.stderr));
-    assert!(!marker.exists(), "symlink extractor ran: {}", String::from_utf8_lossy(&linked.stdout));
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    assert!(
+        !marker.exists(),
+        "symlink extractor ran: {}",
+        String::from_utf8_lossy(&linked.stdout)
+    );
 }
 
 #[test]
@@ -1498,17 +2392,28 @@ fn native_watcher_wakes_when_a_file_appears() {
 
 #[test]
 fn syntax_tree_names_python_and_javascript_units() {
-    let py = chisel::syntax::parse("python", "class Box:\n    def add(self, n):\n        return n\n\ndef outer():\n    return 1\n").unwrap();
+    let py = chisel::syntax::parse(
+        "python",
+        "class Box:\n    def add(self, n):\n        return n\n\ndef outer():\n    return 1\n",
+    )
+    .unwrap();
     let names: Vec<_> = py.children.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names, vec!["Box", "Box.add", "outer"]);
-    let js = chisel::syntax::parse("javascript", "function add(a) {\n  return a;\n}\nclass Box {\n  m() { return 1; }\n}\n").unwrap();
+    let js = chisel::syntax::parse(
+        "javascript",
+        "function add(a) {\n  return a;\n}\nclass Box {\n  m() { return 1; }\n}\n",
+    )
+    .unwrap();
     let js_names: Vec<_> = js.children.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(js_names, vec!["add", "Box"]);
 }
 
 fn args_with_ttl(ttl: i64) -> chisel::json::Value {
     chisel::json::Value::object(vec![
-        ("file_path".into(), chisel::json::Value::String("a.py".into())),
+        (
+            "file_path".into(),
+            chisel::json::Value::String("a.py".into()),
+        ),
         ("agent_id".into(), chisel::json::Value::String("ada".into())),
         ("ttl".into(), chisel::json::Value::Int(ttl)),
     ])
@@ -1524,24 +2429,51 @@ fn stale_generation_returns_status_error_and_retry_keeps_other_writer() {
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
     let mut other = chisel::store::Store::open(&store).unwrap();
-    other.doc.insert("token", chisel::json::Value::String("winner".into()));
+    other
+        .doc
+        .insert("token", chisel::json::Value::String("winner".into()));
     other.save().unwrap();
-    let recorded = engine.dispatch("record_result", &chisel::json::Value::object(vec![
-        ("test_id".into(), chisel::json::Value::String("tests/test_a.py:test_a".into())),
-        ("passed".into(), chisel::json::Value::Bool(false)),
-    ])).unwrap();
+    let recorded = engine
+        .dispatch(
+            "record_result",
+            &chisel::json::Value::object(vec![
+                (
+                    "test_id".into(),
+                    chisel::json::Value::String("tests/test_a.py:test_a".into()),
+                ),
+                ("passed".into(), chisel::json::Value::Bool(false)),
+            ]),
+        )
+        .unwrap();
     let text = chisel::json::to_string(&recorded).unwrap();
-    assert!(text.contains("\"recorded\":true") || text.contains("\"recorded\": true"), "{text}");
+    assert!(
+        text.contains("\"recorded\":true") || text.contains("\"recorded\": true"),
+        "{text}"
+    );
     let snap = plain_snapshot(&store.join("store"));
-    assert!(snap.contains("winner"), "retry clobbered the other writer: {snap}");
+    assert!(
+        snap.contains("winner"),
+        "retry clobbered the other writer: {snap}"
+    );
     assert!(snap.contains("tests/test_a.py:test_a"), "{snap}");
     engine.store.fail_stale_remaining = 3;
-    let err = engine.dispatch("record_result", &chisel::json::Value::object(vec![
-        ("test_id".into(), chisel::json::Value::String("tests/test_a.py:test_a".into())),
-        ("passed".into(), chisel::json::Value::Bool(false)),
-    ])).unwrap();
+    let err = engine
+        .dispatch(
+            "record_result",
+            &chisel::json::Value::object(vec![
+                (
+                    "test_id".into(),
+                    chisel::json::Value::String("tests/test_a.py:test_a".into()),
+                ),
+                ("passed".into(), chisel::json::Value::Bool(false)),
+            ]),
+        )
+        .unwrap();
     let err_text = chisel::json::to_string(&err).unwrap();
-    assert!(err_text.contains("\"status\":\"error\"") || err_text.contains("\"status\": \"error\""), "{err_text}");
+    assert!(
+        err_text.contains("\"status\":\"error\"") || err_text.contains("\"status\": \"error\""),
+        "{err_text}"
+    );
     assert!(err_text.contains("stale generation"), "{err_text}");
 }
 
@@ -1549,8 +2481,16 @@ fn stale_generation_returns_status_error_and_retry_keeps_other_writer() {
 fn triage_limit_and_schema_flags_change_results() {
     let dir = scratch("flags");
     fs::create_dir_all(dir.join("src")).unwrap();
-    fs::write(dir.join("src/calc.py"), "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n").unwrap();
-    fs::write(dir.join("src/extra.py"), "from src.calc import add\n\ndef wrapper():\n    return add(1, 1)\n").unwrap();
+    fs::write(
+        dir.join("src/calc.py"),
+        "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/extra.py"),
+        "from src.calc import add\n\ndef wrapper():\n    return add(1, 1)\n",
+    )
+    .unwrap();
     fs::write(dir.join("src/fresh.py"), "def fresh():\n    return 1\n").unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
@@ -1558,39 +2498,94 @@ fn triage_limit_and_schema_flags_change_results() {
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    assert_eq!(engine.bare_index_builds, 0, "no tests means no bare-name index");
+    assert_eq!(
+        engine.bare_index_builds, 0,
+        "no tests means no bare-name index"
+    );
     let summary = chisel::json::to_string(&engine.analyze().unwrap()).unwrap();
-    assert!(summary.contains("test_*.py") && summary.contains("*.spec.ts"), "{summary}");
+    assert!(
+        summary.contains("test_*.py") && summary.contains("*.spec.ts"),
+        "{summary}"
+    );
     fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("tests/test_calc.py"), "from src.calc import add, sub\n\ndef test_add():\n    assert add(1, 1) == 2\n\ndef test_sub():\n    assert sub(1, 1) == 0\n").unwrap();
     engine.analyze().unwrap();
     assert_eq!(engine.bare_index_builds, 1, "one index per test file");
-    let line = engine.dispatch("risk_map", &chisel::json::Value::object(vec![
-        ("coverage_mode".into(), chisel::json::Value::String("line".into())),
-        ("proximity_adjustment".into(), chisel::json::Value::Bool(true)),
-    ])).unwrap();
-    let unit = engine.dispatch("risk_map", &chisel::json::Value::object(vec![
-        ("coverage_mode".into(), chisel::json::Value::String("unit".into())),
-        ("proximity_adjustment".into(), chisel::json::Value::Bool(false)),
-    ])).unwrap();
+    let line = engine
+        .dispatch(
+            "risk_map",
+            &chisel::json::Value::object(vec![
+                (
+                    "coverage_mode".into(),
+                    chisel::json::Value::String("line".into()),
+                ),
+                (
+                    "proximity_adjustment".into(),
+                    chisel::json::Value::Bool(true),
+                ),
+            ]),
+        )
+        .unwrap();
+    let unit = engine
+        .dispatch(
+            "risk_map",
+            &chisel::json::Value::object(vec![
+                (
+                    "coverage_mode".into(),
+                    chisel::json::Value::String("unit".into()),
+                ),
+                (
+                    "proximity_adjustment".into(),
+                    chisel::json::Value::Bool(false),
+                ),
+            ]),
+        )
+        .unwrap();
     let line_text = chisel::json::to_string(&line).unwrap();
     let unit_text = chisel::json::to_string(&unit).unwrap();
-    assert_ne!(line_text, unit_text, "coverage mode and proximity did not change risk");
-    assert!(unit_text.contains("\"coverage_gap_mode\":\"unit\"") || unit_text.contains("\"coverage_gap_mode\": \"unit\""), "{unit_text}");
-    let boosted = engine.dispatch("risk_map", &chisel::json::Value::object(vec![])).unwrap();
-    let plain = engine.dispatch("risk_map", &chisel::json::Value::object(vec![
-        ("exclude_new_file_boost".into(), chisel::json::Value::Bool(true)),
-    ])).unwrap();
+    assert_ne!(
+        line_text, unit_text,
+        "coverage mode and proximity did not change risk"
+    );
+    assert!(
+        unit_text.contains("\"coverage_gap_mode\":\"unit\"")
+            || unit_text.contains("\"coverage_gap_mode\": \"unit\""),
+        "{unit_text}"
+    );
+    let boosted = engine
+        .dispatch("risk_map", &chisel::json::Value::object(vec![]))
+        .unwrap();
+    let plain = engine
+        .dispatch(
+            "risk_map",
+            &chisel::json::Value::object(vec![(
+                "exclude_new_file_boost".into(),
+                chisel::json::Value::Bool(true),
+            )]),
+        )
+        .unwrap();
     let boosted_text = chisel::json::to_string(&boosted).unwrap();
     let plain_text = chisel::json::to_string(&plain).unwrap();
     assert!(boosted_text.contains("brand_new.py"), "{boosted_text}");
-    assert_ne!(boosted_text, plain_text, "exclude_new_file_boost did not change risk");
-    let triage = engine.dispatch("triage", &chisel::json::Value::object(vec![
-        ("limit".into(), chisel::json::Value::Int(1)),
-    ])).unwrap();
+    assert_ne!(
+        boosted_text, plain_text,
+        "exclude_new_file_boost did not change risk"
+    );
+    let triage = engine
+        .dispatch(
+            "triage",
+            &chisel::json::Value::object(vec![("limit".into(), chisel::json::Value::Int(1))]),
+        )
+        .unwrap();
     let triage_text = chisel::json::to_string(&triage).unwrap();
-    assert!(triage_text.contains("\"truncated\":true") || triage_text.contains("\"truncated\": true"), "{triage_text}");
-    let files = triage.get("top_risk_files").and_then(|v| v.as_array()).unwrap();
+    assert!(
+        triage_text.contains("\"truncated\":true") || triage_text.contains("\"truncated\": true"),
+        "{triage_text}"
+    );
+    let files = triage
+        .get("top_risk_files")
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(files.len(), 1, "{triage_text}");
 }
 
@@ -1607,7 +2602,11 @@ fn second_process_sees_job_progress_and_cancel() {
     std::env::set_var("CHISEL_JOB_PACE_MS", "250");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     let job = engine.start_job("analyze").unwrap();
-    let id = job.get("job_id").and_then(|v| v.as_str()).unwrap().to_string();
+    let id = job
+        .get("job_id")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
     let bin = env!("CARGO_BIN_EXE_chisel");
     let mut saw_progress = false;
     for _ in 0..40 {
@@ -1621,7 +2620,10 @@ fn second_process_sees_job_progress_and_cancel() {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        if text.contains("progress_pct") && !text.contains("\"progress_pct\":0") && !text.contains("\"progress_pct\": 0") {
+        if text.contains("progress_pct")
+            && !text.contains("\"progress_pct\":0")
+            && !text.contains("\"progress_pct\": 0")
+        {
             saw_progress = true;
             break;
         }
@@ -1635,7 +2637,11 @@ fn second_process_sees_job_progress_and_cancel() {
         .arg("--json")
         .output()
         .unwrap();
-    assert!(cancel.status.success(), "{}", String::from_utf8_lossy(&cancel.stderr));
+    assert!(
+        cancel.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancel.stderr)
+    );
     let mut saw_cancel = false;
     let mut last_status = String::new();
     for _ in 0..40 {
@@ -1648,21 +2654,32 @@ fn second_process_sees_job_progress_and_cancel() {
             .arg("--json")
             .output()
             .unwrap();
-        last_status = format!("stdout={} stderr={} code={:?}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr), out.status.code());
+        last_status = format!(
+            "stdout={} stderr={} code={:?}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+            out.status.code()
+        );
         if last_status.contains("cancelled") || last_status.contains("cancel_requested") {
             saw_cancel = true;
             break;
         }
     }
     std::env::remove_var("CHISEL_JOB_PACE_MS");
-    assert!(saw_cancel, "second process did not observe cancel: {last_status}");
+    assert!(
+        saw_cancel,
+        "second process did not observe cancel: {last_status}"
+    );
 }
 
 fn shard_pair(dir: &Path) -> chisel::Engine {
     init_repo(dir);
     commit_all(dir, "init");
     let mut engine = chisel::Engine::open(dir, Some(&dir.join("store"))).unwrap();
-    engine.set_shards(vec![("frontend".into(), "frontend".into()), ("backend".into(), "backend".into())]);
+    engine.set_shards(vec![
+        ("frontend".into(), "frontend".into()),
+        ("backend".into(), "backend".into()),
+    ]);
     engine
 }
 
@@ -1672,7 +2689,16 @@ fn impact_ids(engine: &mut chisel::Engine, file: &str) -> Vec<String> {
         chisel::json::Value::Array(vec![chisel::json::Value::String(file.into())]),
     )]);
     let result = engine.dispatch("impact", &args).unwrap();
-    result.as_array().unwrap().iter().filter_map(|row| row.get("test_id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect()
+    result
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| {
+            row.get("test_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .collect()
 }
 
 #[test]
@@ -1680,28 +2706,70 @@ fn cross_shard_direct_edge_is_replaced_not_stacked() {
     let dir = scratch("cross-direct");
     fs::create_dir_all(dir.join("frontend")).unwrap();
     fs::create_dir_all(dir.join("backend")).unwrap();
-    fs::write(dir.join("backend/b.py"), "def b():\n    return 1\n\ndef keep():\n    return 2\n").unwrap();
-    fs::write(dir.join("frontend/test_b.py"), "from backend.b import b\n\ndef test_b():\n    assert b() == 1\n").unwrap();
+    fs::write(
+        dir.join("backend/b.py"),
+        "def b():\n    return 1\n\ndef keep():\n    return 2\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("frontend/test_b.py"),
+        "from backend.b import b\n\ndef test_b():\n    assert b() == 1\n",
+    )
+    .unwrap();
     let mut engine = shard_pair(&dir);
     engine.analyze().unwrap();
     let ids = impact_ids(&mut engine, "backend/b.py");
-    assert!(ids.iter().any(|id| id == "frontend/test_b.py:test_b"), "{ids:?}");
+    assert!(
+        ids.iter().any(|id| id == "frontend/test_b.py:test_b"),
+        "{ids:?}"
+    );
     let parent = plain_snapshot(&dir.join("store/store"));
     let doc = chisel::json::parse(&parent).unwrap();
-    let count = doc.get("test_edges").and_then(|v| v.as_array()).unwrap().len();
+    let count = doc
+        .get("test_edges")
+        .and_then(|v| v.as_array())
+        .unwrap()
+        .len();
     assert!(count >= 1, "{parent}");
     engine.analyze().unwrap();
     let again = chisel::json::parse(&plain_snapshot(&dir.join("store/store"))).unwrap();
-    assert_eq!(again.get("test_edges").and_then(|v| v.as_array()).unwrap().len(), count, "second analyze stacked cross edges");
+    assert_eq!(
+        again
+            .get("test_edges")
+            .and_then(|v| v.as_array())
+            .unwrap()
+            .len(),
+        count,
+        "second analyze stacked cross edges"
+    );
     let stats = engine.stats().unwrap();
-    assert_eq!(stats.get("cross_shard_test_edges").and_then(|v| v.as_i64()), Some(count as i64));
-    engine.record_result("frontend/test_b.py:test_b", false).unwrap();
+    assert_eq!(
+        stats.get("cross_shard_test_edges").and_then(|v| v.as_i64()),
+        Some(count as i64)
+    );
+    engine
+        .record_result("frontend/test_b.py:test_b", false)
+        .unwrap();
     let suggested = engine.suggest_tests("backend/b.py").unwrap();
-    let row = suggested.as_array().unwrap().iter().find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("frontend/test_b.py:test_b")).unwrap();
-    assert!((row.get("failure_rate").and_then(|v| v.as_f64()).unwrap() - 1.0).abs() < 1e-9, "{row:?}");
+    let row = suggested
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("frontend/test_b.py:test_b"))
+        .unwrap();
+    assert!(
+        (row.get("failure_rate").and_then(|v| v.as_f64()).unwrap() - 1.0).abs() < 1e-9,
+        "{row:?}"
+    );
     let mut backend = chisel::store::Store::open(&dir.join("store/shards/backend")).unwrap();
-    let kept: Vec<chisel::json::Value> = backend.array("code_units").into_iter().filter(|u| u.get("name").and_then(|v| v.as_str()) != Some("b")).collect();
-    backend.doc.insert("code_units", chisel::json::Value::Array(kept));
+    let kept: Vec<chisel::json::Value> = backend
+        .array("code_units")
+        .into_iter()
+        .filter(|u| u.get("name").and_then(|v| v.as_str()) != Some("b"))
+        .collect();
+    backend
+        .doc
+        .insert("code_units", chisel::json::Value::Array(kept));
     backend.save().unwrap();
     let stale = engine.stale_tests().unwrap();
     let text = chisel::json::to_string(&stale).unwrap();
@@ -1715,12 +2783,23 @@ fn cross_shard_import_walk_reaches_the_covering_test() {
     fs::create_dir_all(dir.join("frontend")).unwrap();
     fs::create_dir_all(dir.join("backend")).unwrap();
     fs::write(dir.join("backend/b.py"), "def b():\n    return 1\n").unwrap();
-    fs::write(dir.join("frontend/a.py"), "from backend.b import b\n\ndef a():\n    return b()\n").unwrap();
-    fs::write(dir.join("frontend/test_a.py"), "from frontend.a import a\n\ndef test_a():\n    assert a() == 1\n").unwrap();
+    fs::write(
+        dir.join("frontend/a.py"),
+        "from backend.b import b\n\ndef a():\n    return b()\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("frontend/test_a.py"),
+        "from frontend.a import a\n\ndef test_a():\n    assert a() == 1\n",
+    )
+    .unwrap();
     let mut engine = shard_pair(&dir);
     engine.analyze().unwrap();
     let ids = impact_ids(&mut engine, "backend/b.py");
-    assert!(ids.iter().any(|id| id == "frontend/test_a.py:test_a"), "{ids:?}");
+    assert!(
+        ids.iter().any(|id| id == "frontend/test_a.py:test_a"),
+        "{ids:?}"
+    );
 }
 
 fn chisel_at(dir: &Path, store: &Path, args: &[&str], now: &str) -> String {
@@ -1735,7 +2814,11 @@ fn chisel_at(dir: &Path, store: &Path, args: &[&str], now: &str) -> String {
         .env("CHISEL_NOW", now)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -1744,7 +2827,11 @@ fn flakiness_trend_uses_week_buckets_and_pytest_ids_join() {
     let dir = scratch("flake");
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join("tests")).unwrap();
-    fs::write(dir.join("src/calc.py"), "def add(a, b):\n    return a + b\n").unwrap();
+    fs::write(
+        dir.join("src/calc.py"),
+        "def add(a, b):\n    return a + b\n",
+    )
+    .unwrap();
     fs::write(dir.join("tests/test_calc.py"), "from src.calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n\ndef test_sub():\n    assert add(2, 1) == 1\n").unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
@@ -1752,36 +2839,108 @@ fn flakiness_trend_uses_week_buckets_and_pytest_ids_join() {
     let now = 1_700_000_000i64;
     let day = 86400i64;
     chisel_at(&dir, &store, &["analyze", "."], &now.to_string());
-    chisel_at(&dir, &store, &["record-result", "tests/test_calc.py:test_add", "FAILED"], &(now - 21 * day).to_string());
-    chisel_at(&dir, &store, &["record-result", "tests/test_calc.py:test_add", "PASSED"], &now.to_string());
-    chisel_at(&dir, &store, &["record-result", "tests/test_calc.py:test_sub", "PASSED"], &(now - 21 * day).to_string());
-    chisel_at(&dir, &store, &["record-result", "tests/test_calc.py:test_sub", "FAILED"], &(now - day).to_string());
-    let suggested = chisel_at(&dir, &store, &["suggest-tests", "src/calc.py"], &now.to_string());
+    chisel_at(
+        &dir,
+        &store,
+        &["record-result", "tests/test_calc.py:test_add", "FAILED"],
+        &(now - 21 * day).to_string(),
+    );
+    chisel_at(
+        &dir,
+        &store,
+        &["record-result", "tests/test_calc.py:test_add", "PASSED"],
+        &now.to_string(),
+    );
+    chisel_at(
+        &dir,
+        &store,
+        &["record-result", "tests/test_calc.py:test_sub", "PASSED"],
+        &(now - 21 * day).to_string(),
+    );
+    chisel_at(
+        &dir,
+        &store,
+        &["record-result", "tests/test_calc.py:test_sub", "FAILED"],
+        &(now - day).to_string(),
+    );
+    let suggested = chisel_at(
+        &dir,
+        &store,
+        &["suggest-tests", "src/calc.py"],
+        &now.to_string(),
+    );
     let doc = chisel::json::parse(&suggested).unwrap();
-    let add = doc.as_array().unwrap().iter().find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add")).unwrap();
-    let sub = doc.as_array().unwrap().iter().find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_sub")).unwrap();
-    assert!(add.get("flakiness_trend").and_then(|v| v.as_f64()).unwrap() < 0.0, "{add:?}");
-    assert!(sub.get("flakiness_trend").and_then(|v| v.as_f64()).unwrap() > 0.0, "{sub:?}");
+    let add = doc
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add"))
+        .unwrap();
+    let sub = doc
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_sub"))
+        .unwrap();
+    assert!(
+        add.get("flakiness_trend").and_then(|v| v.as_f64()).unwrap() < 0.0,
+        "{add:?}"
+    );
+    assert!(
+        sub.get("flakiness_trend").and_then(|v| v.as_f64()).unwrap() > 0.0,
+        "{sub:?}"
+    );
     let risk = chisel_at(&dir, &store, &["risk-map"], &now.to_string());
     let risk_doc = chisel::json::parse(&risk).unwrap();
-    let file = risk_doc.get("files").and_then(|v| v.as_array()).unwrap().iter().find(|r| r.get("file_path").and_then(|v| v.as_str()) == Some("src/calc.py")).unwrap();
+    let file = risk_doc
+        .get("files")
+        .and_then(|v| v.as_array())
+        .unwrap()
+        .iter()
+        .find(|r| r.get("file_path").and_then(|v| v.as_str()) == Some("src/calc.py"))
+        .unwrap();
     assert!(file.get("flakiness_trend").is_some(), "{file:?}");
     let planted = {
         let mut snap = chisel::store::Store::open(&store).unwrap();
-        snap.array_mut("test_results").push(chisel::json::Value::object(vec![
-            ("test_id".into(), chisel::json::Value::String("tests/test_calc.py:test_add".into())),
-            ("passed".into(), chisel::json::Value::Bool(false)),
-        ]));
+        snap.array_mut("test_results")
+            .push(chisel::json::Value::object(vec![
+                (
+                    "test_id".into(),
+                    chisel::json::Value::String("tests/test_calc.py:test_add".into()),
+                ),
+                ("passed".into(), chisel::json::Value::Bool(false)),
+            ]));
         snap.save().unwrap();
-        chisel_at(&dir, &store, &["suggest-tests", "src/calc.py"], &now.to_string())
+        chisel_at(
+            &dir,
+            &store,
+            &["suggest-tests", "src/calc.py"],
+            &now.to_string(),
+        )
     };
     let planted_doc = chisel::json::parse(&planted).unwrap();
-    let add_again = planted_doc.as_array().unwrap().iter().find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add")).unwrap();
-    assert!(add_again.get("failure_rate").and_then(|v| v.as_f64()).unwrap() > 0.0, "{add_again:?}");
+    let add_again = planted_doc
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add"))
+        .unwrap();
+    assert!(
+        add_again
+            .get("failure_rate")
+            .and_then(|v| v.as_f64())
+            .unwrap()
+            > 0.0,
+        "{add_again:?}"
+    );
     #[cfg(unix)]
     {
         let pytest = dir.join("pytest");
-        fs::write(&pytest, "#!/bin/sh\necho 'tests/test_calc.py::test_add FAILED'\nexit 1\n").unwrap();
+        fs::write(
+            &pytest,
+            "#!/bin/sh\necho 'tests/test_calc.py::test_add FAILED'\nexit 1\n",
+        )
+        .unwrap();
         let _ = Command::new("chmod").arg("+x").arg(&pytest).status();
         let bin = env!("CARGO_BIN_EXE_chisel");
         let run = Command::new(bin)
@@ -1795,14 +2954,34 @@ fn flakiness_trend_uses_week_buckets_and_pytest_ids_join() {
             .current_dir(&dir)
             .output()
             .unwrap();
-        assert_eq!(run.status.code(), Some(1), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(
+            run.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
         let snap = plain_snapshot(&store.join("store"));
         assert!(snap.contains("tests/test_calc.py:test_add"), "{snap}");
         assert!(!snap.contains("tests/test_calc.py::test_add"), "{snap}");
-        let after = chisel_at(&dir, &store, &["suggest-tests", "src/calc.py"], &now.to_string());
+        let after = chisel_at(
+            &dir,
+            &store,
+            &["suggest-tests", "src/calc.py"],
+            &now.to_string(),
+        );
         let after_doc = chisel::json::parse(&after).unwrap();
-        let joined = after_doc.as_array().unwrap().iter().find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add")).unwrap();
-        assert!(joined.get("failure_rate").and_then(|v| v.as_f64()).unwrap() > 0.0, "{joined:?}");
+        let joined = after_doc
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add")
+            })
+            .unwrap();
+        assert!(
+            joined.get("failure_rate").and_then(|v| v.as_f64()).unwrap() > 0.0,
+            "{joined:?}"
+        );
     }
 }
 
@@ -1811,21 +2990,43 @@ fn undated_result_sets_failure_rate_without_a_trend() {
     let dir = scratch("undated");
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join("tests")).unwrap();
-    fs::write(dir.join("src/calc.py"), "def add(a, b):\n    return a + b\n").unwrap();
-    fs::write(dir.join("tests/test_calc.py"), "from src.calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n").unwrap();
+    fs::write(
+        dir.join("src/calc.py"),
+        "def add(a, b):\n    return a + b\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tests/test_calc.py"),
+        "from src.calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    engine.store.array_mut("test_results").push(chisel::json::Value::object(vec![
-        ("test_id".into(), chisel::json::Value::String("tests/test_calc.py:test_add".into())),
-        ("passed".into(), chisel::json::Value::Bool(false)),
-    ]));
+    engine
+        .store
+        .array_mut("test_results")
+        .push(chisel::json::Value::object(vec![
+            (
+                "test_id".into(),
+                chisel::json::Value::String("tests/test_calc.py:test_add".into()),
+            ),
+            ("passed".into(), chisel::json::Value::Bool(false)),
+        ]));
     engine.store.save().unwrap();
     let suggested = engine.suggest_tests("src/calc.py").unwrap();
-    let row = suggested.as_array().unwrap().iter().find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add")).unwrap();
-    assert!((row.get("failure_rate").and_then(|v| v.as_f64()).unwrap() - 1.0).abs() < 1e-9, "{row:?}");
+    let row = suggested
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/test_calc.py:test_add"))
+        .unwrap();
+    assert!(
+        (row.get("failure_rate").and_then(|v| v.as_f64()).unwrap() - 1.0).abs() < 1e-9,
+        "{row:?}"
+    );
     assert!(row.get("flakiness_trend").is_none(), "{row:?}");
     let risk = engine.risk_map().unwrap();
     let text = chisel::json::to_string(&risk).unwrap();
@@ -1838,16 +3039,30 @@ fn files_outside_shard_prefixes_are_analyzed() {
     fs::create_dir_all(dir.join("frontend")).unwrap();
     fs::create_dir_all(dir.join("backend")).unwrap();
     fs::write(dir.join("root.py"), "def root():\n    return 1\n").unwrap();
-    fs::write(dir.join("frontend/test_root.py"), "from root import root\n\ndef test_root():\n    assert root() == 1\n").unwrap();
+    fs::write(
+        dir.join("frontend/test_root.py"),
+        "from root import root\n\ndef test_root():\n    assert root() == 1\n",
+    )
+    .unwrap();
     fs::write(dir.join("backend/b.py"), "def b():\n    return 2\n").unwrap();
     let mut engine = shard_pair(&dir);
     engine.analyze().unwrap();
     let snap = plain_snapshot(&dir.join("store/shards/_unassigned/store"));
     assert!(snap.contains("root.py"), "{snap}");
     let stats = engine.stats().unwrap();
-    assert!(stats.get("code_units").and_then(|v| v.as_i64()).unwrap_or(0) >= 3, "{stats:?}");
+    assert!(
+        stats
+            .get("code_units")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            >= 3,
+        "{stats:?}"
+    );
     let ids = impact_ids(&mut engine, "root.py");
-    assert!(ids.iter().any(|id| id == "frontend/test_root.py:test_root"), "{ids:?}");
+    assert!(
+        ids.iter().any(|id| id == "frontend/test_root.py:test_root"),
+        "{ids:?}"
+    );
     let risk = engine.risk_map().unwrap();
     let text = chisel::json::to_string(&risk).unwrap();
     assert!(text.contains("root.py"), "{text}");
@@ -1858,13 +3073,25 @@ fn working_tree_stale_sees_a_deleted_name_before_update() {
     let dir = scratch("wt-stale");
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join("tests")).unwrap();
-    fs::write(dir.join("src/calc.py"), "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n").unwrap();
-    fs::write(dir.join("tests/test_calc.py"), "from src.calc import add, sub\n\ndef test_sub():\n    assert sub(2, 1) == 1\n").unwrap();
+    fs::write(
+        dir.join("src/calc.py"),
+        "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tests/test_calc.py"),
+        "from src.calc import add, sub\n\ndef test_sub():\n    assert sub(2, 1) == 1\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let mut engine = chisel::Engine::open(&dir, Some(&dir.join("store"))).unwrap();
     engine.analyze().unwrap();
-    fs::write(dir.join("src/calc.py"), "def add(a, b):\n    return a + b\n").unwrap();
+    fs::write(
+        dir.join("src/calc.py"),
+        "def add(a, b):\n    return a + b\n",
+    )
+    .unwrap();
     let before = engine.stale_tests().unwrap();
     let before_text = chisel::json::to_string(&before).unwrap();
     assert!(!before_text.contains("working_tree"), "{before_text}");
@@ -1895,7 +3122,11 @@ fn watch_polls_git_status_and_updates() {
         .arg(&store)
         .output()
         .unwrap();
-    assert!(analyzed.status.success(), "{}", String::from_utf8_lossy(&analyzed.stderr));
+    assert!(
+        analyzed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&analyzed.stderr)
+    );
     let mut child = Command::new(bin)
         .args(["watch", "--interval", "1", "--json", "--project-dir"])
         .arg(&dir)
@@ -1971,7 +3202,11 @@ fn watch_keeps_running_after_a_git_index_lock() {
         .arg(&store)
         .output()
         .unwrap();
-    assert!(analyzed.status.success(), "{}", String::from_utf8_lossy(&analyzed.stderr));
+    assert!(
+        analyzed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&analyzed.stderr)
+    );
     let mut child = Command::new(bin)
         .args(["watch", "--interval", "1", "--json", "--project-dir"])
         .arg(&dir)
@@ -2018,7 +3253,10 @@ fn watch_keeps_running_after_a_git_index_lock() {
             break;
         }
     }
-    assert!(child.try_wait().unwrap().is_none(), "watch exited on the index lock: {latest}");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "watch exited on the index lock: {latest}"
+    );
     fs::remove_file(dir.join(".git/index.lock")).unwrap();
     fs::write(dir.join("src/a.py"), "def a():\n    return 3\n").unwrap();
     let start = Instant::now();
@@ -2047,27 +3285,94 @@ fn lock_refusals_and_unknown_tools_say_what_to_do() {
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     let call = |engine: &mut chisel::Engine, name: &str, pairs: &[(&str, &str)]| {
-        let args = chisel::json::Value::object(pairs.iter().map(|(k, v)| (k.to_string().into(), chisel::json::Value::String(v.to_string()))).collect());
+        let args = chisel::json::Value::object(
+            pairs
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string().into(),
+                        chisel::json::Value::String(v.to_string()),
+                    )
+                })
+                .collect(),
+        );
         engine.dispatch(name, &args)
     };
-    call(&mut engine, "acquire_file_lock", &[("file_path", "a.py"), ("agent_id", "planner"), ("purpose", "step 2 of 3: rename f")]).unwrap();
-    let refused = call(&mut engine, "acquire_file_lock", &[("file_path", "a.py"), ("agent_id", "coder")]).unwrap();
-    assert_eq!(refused.get("acquired").and_then(|v| v.as_bool()), Some(false));
-    assert_eq!(refused.get("holder").and_then(|v| v.as_str()), Some("planner"));
-    assert_eq!(refused.get("purpose").and_then(|v| v.as_str()), Some("step 2 of 3: rename f"));
-    assert!(refused.get("ttl_remaining").and_then(|v| v.as_f64()).unwrap() > 0.0);
-    assert!(refused.get("reason").and_then(|v| v.as_str()).unwrap().contains("planner holds this lock"));
+    call(
+        &mut engine,
+        "acquire_file_lock",
+        &[
+            ("file_path", "a.py"),
+            ("agent_id", "planner"),
+            ("purpose", "step 2 of 3: rename f"),
+        ],
+    )
+    .unwrap();
+    let refused = call(
+        &mut engine,
+        "acquire_file_lock",
+        &[("file_path", "a.py"), ("agent_id", "coder")],
+    )
+    .unwrap();
+    assert_eq!(
+        refused.get("acquired").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert_eq!(
+        refused.get("holder").and_then(|v| v.as_str()),
+        Some("planner")
+    );
+    assert_eq!(
+        refused.get("purpose").and_then(|v| v.as_str()),
+        Some("step 2 of 3: rename f")
+    );
+    assert!(
+        refused
+            .get("ttl_remaining")
+            .and_then(|v| v.as_f64())
+            .unwrap()
+            > 0.0
+    );
+    assert!(refused
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("planner holds this lock"));
 
-    let wrong = call(&mut engine, "release_file_lock", &[("file_path", "a.py"), ("agent_id", "coder")]).unwrap();
+    let wrong = call(
+        &mut engine,
+        "release_file_lock",
+        &[("file_path", "a.py"), ("agent_id", "coder")],
+    )
+    .unwrap();
     assert_eq!(wrong.get("released").and_then(|v| v.as_bool()), Some(false));
-    assert_eq!(wrong.get("holder").and_then(|v| v.as_str()), Some("planner"));
-    assert!(wrong.get("reason").and_then(|v| v.as_str()).unwrap().contains("Only the holder"));
-    let none = call(&mut engine, "refresh_file_lock", &[("file_path", "b.py"), ("agent_id", "coder")]).unwrap();
+    assert_eq!(
+        wrong.get("holder").and_then(|v| v.as_str()),
+        Some("planner")
+    );
+    assert!(wrong
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("Only the holder"));
+    let none = call(
+        &mut engine,
+        "refresh_file_lock",
+        &[("file_path", "b.py"), ("agent_id", "coder")],
+    )
+    .unwrap();
     assert_eq!(none.get("refreshed").and_then(|v| v.as_bool()), Some(false));
-    assert!(none.get("reason").and_then(|v| v.as_str()).unwrap().contains("No active lock on b.py"));
+    assert!(none
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .contains("No active lock on b.py"));
 
     let err = call(&mut engine, "suggest_test", &[]).unwrap_err();
-    assert!(err.starts_with("unknown tool: suggest_test. Valid tools: analyze, impact, suggest_tests"), "{err}");
+    assert!(
+        err.starts_with("unknown tool: suggest_test. Valid tools: analyze, impact, suggest_tests"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -2076,31 +3381,74 @@ fn risk_rows_are_compact_and_skip_test_support_code() {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::create_dir_all(dir.join("tests/fixtures/sample/src")).unwrap();
     fs::write(dir.join("src/app.py"), "def run():\n    return 1\n").unwrap();
-    fs::write(dir.join("tests/fixtures/sample/src/hub.py"), "def hub():\n    return 2\n").unwrap();
+    fs::write(
+        dir.join("tests/fixtures/sample/src/hub.py"),
+        "def hub():\n    return 2\n",
+    )
+    .unwrap();
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     engine.analyze().unwrap();
-    let risk = engine.dispatch("risk_map", &chisel::json::Value::object(vec![])).unwrap();
+    let risk = engine
+        .dispatch("risk_map", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let files = risk.get("files").and_then(|v| v.as_array()).unwrap();
-    let paths: Vec<&str> = files.iter().filter_map(|f| f.get("file_path").and_then(|v| v.as_str())).collect();
-    assert_eq!(paths, vec!["src/app.py"], "fixture code under tests/ must not be ranked");
+    let paths: Vec<&str> = files
+        .iter()
+        .filter_map(|f| f.get("file_path").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["src/app.py"],
+        "fixture code under tests/ must not be ranked"
+    );
     let row = chisel::json::to_string(&files[0]).unwrap();
-    for noise in ["\"unit_name\"", "shadow_edge_count", "dynamic_edge_count", "\"cochange_branch\"", ":0.0,", ":0.0}", ":0,", ":0}", ":null", ":[]"] {
+    for noise in [
+        "\"unit_name\"",
+        "shadow_edge_count",
+        "dynamic_edge_count",
+        "\"cochange_branch\"",
+        ":0.0,",
+        ":0.0}",
+        ":0,",
+        ":0}",
+        ":null",
+        ":[]",
+    ] {
         assert!(!row.contains(noise), "{noise} in {row}");
     }
-    assert!(row.contains("\"risk_score\"") && row.contains("\"coverage_gap\":1.0"), "{row}");
-    let gaps = engine.dispatch("test_gaps", &chisel::json::Value::object(vec![])).unwrap();
+    assert!(
+        row.contains("\"risk_score\"") && row.contains("\"coverage_gap\":1.0"),
+        "{row}"
+    );
+    let gaps = engine
+        .dispatch("test_gaps", &chisel::json::Value::object(vec![]))
+        .unwrap();
     assert!(!chisel::json::to_string(&gaps).unwrap().contains("hub.py"));
-    let all = engine.dispatch("risk_map", &chisel::json::Value::object(vec![("exclude_tests".into(), chisel::json::Value::Bool(false))])).unwrap();
-    assert!(chisel::json::to_string(&all).unwrap().contains("tests/fixtures/sample/src/hub.py"));
+    let all = engine
+        .dispatch(
+            "risk_map",
+            &chisel::json::Value::object(vec![(
+                "exclude_tests".into(),
+                chisel::json::Value::Bool(false),
+            )]),
+        )
+        .unwrap();
+    assert!(chisel::json::to_string(&all)
+        .unwrap()
+        .contains("tests/fixtures/sample/src/hub.py"));
 }
 
 fn snapshot_rows(store: &Path, key: &str) -> Vec<String> {
     // Through the store: some tables are compact on disk.
     let snap = chisel::store::Store::open(store).unwrap();
-    let mut rows: Vec<String> = snap.rows(key).iter().map(|r| chisel::json::to_string(r).unwrap()).collect();
+    let mut rows: Vec<String> = snap
+        .rows(key)
+        .iter()
+        .map(|r| chisel::json::to_string(r).unwrap())
+        .collect();
     assert!(!rows.is_empty(), "no {key} rows");
     rows.sort();
     rows
@@ -2119,12 +3467,33 @@ fn history_stream_matches_per_function_git_and_spawns_neither() {
         }
         commit_all(&dir, msg);
     };
-    step(&[("src/a.py", "def alpha(x):\n    return x\n\n\ndef beta(y):\n    return y\n")], "one");
-    step(&[("src/a.py", "def alpha(x):\n    x = abs(x)\n    return x\n\n\ndef beta(y):\n    return y\n"), ("src/c.py", "def gamma():\n    return 3\n")], "two");
+    step(
+        &[(
+            "src/a.py",
+            "def alpha(x):\n    return x\n\n\ndef beta(y):\n    return y\n",
+        )],
+        "one",
+    );
+    step(
+        &[
+            (
+                "src/a.py",
+                "def alpha(x):\n    x = abs(x)\n    return x\n\n\ndef beta(y):\n    return y\n",
+            ),
+            ("src/c.py", "def gamma():\n    return 3\n"),
+        ],
+        "two",
+    );
     git(&dir, &["mv", "src/a.py", "src/b.py"]);
     commit_all(&dir, "rename");
     git(&dir, &["checkout", "-q", "-b", "side"]);
-    step(&[("src/b.py", "def alpha(x):\n    x = abs(x)\n    return x\n\n\ndef beta(y):\n    return y + 1\n")], "side");
+    step(
+        &[(
+            "src/b.py",
+            "def alpha(x):\n    x = abs(x)\n    return x\n\n\ndef beta(y):\n    return y + 1\n",
+        )],
+        "side",
+    );
     git(&dir, &["checkout", "-q", "main"]);
     step(&[("src/c.py", "def gamma():\n    return 4\n")], "main");
     git(&dir, &["merge", "-q", "--no-edit", "side"]);
@@ -2142,9 +3511,18 @@ fn history_stream_matches_per_function_git_and_spawns_neither() {
     fast.analyze().unwrap();
 
     for key in ["churn", "blame"] {
-        assert_eq!(snapshot_rows(&fast_store, key), snapshot_rows(&slow_store, key), "{key} differs");
+        assert_eq!(
+            snapshot_rows(&fast_store, key),
+            snapshot_rows(&slow_store, key),
+            "{key} differs"
+        );
     }
-    assert!(snapshot_rows(&fast_store, "churn").iter().any(|r| r.contains("\"unit_name\":\"beta\"")), "no unit churn");
+    assert!(
+        snapshot_rows(&fast_store, "churn")
+            .iter()
+            .any(|r| r.contains("\"unit_name\":\"beta\"")),
+        "no unit churn"
+    );
     let spawns = log.lock().unwrap().clone();
     let per_function: Vec<&String> = spawns.iter().filter(|s| s.contains("-L:")).collect();
     let blames: Vec<&String> = spawns.iter().filter(|s| s.contains("blame")).collect();
@@ -2181,6 +3559,14 @@ fn update_lists_files_and_reads_new_commits_together() {
         out
     }));
     let update = engine.update().unwrap();
-    assert_eq!(update.get("new_commits").and_then(|v| v.as_i64()), Some(1), "{update:?}");
-    assert_eq!(peak.load(Ordering::SeqCst), 2, "file listing and git log ran one after the other");
+    assert_eq!(
+        update.get("new_commits").and_then(|v| v.as_i64()),
+        Some(1),
+        "{update:?}"
+    );
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        2,
+        "file listing and git log ran one after the other"
+    );
 }

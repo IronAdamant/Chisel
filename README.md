@@ -34,11 +34,11 @@ Add to `.mcp.json` in your project (or `~/.claude.json`):
 }
 ```
 
-Without `CHISEL_PROJECT_DIR` the project is the git root of the folder the client starts the server in. Started outside any git repository (a folder that holds many), the server indexes nothing: each call must pass `project_dir`, the absolute path of a repository, and one without it is refused at once. Any call may pass `project_dir`, so one server can answer for several repositories. Over MCP, `analyze` and `update` return within 25 s (`CHISEL_MCP_WAIT_SECS`): a longer one answers `auto_queued` with a `job_id` and goes on in the background, and `job_status` waits as long for its result.
+Without `CHISEL_PROJECT_DIR` the project is the git root of the folder the client starts the server in. Started outside any git repository (a folder that holds many), the server indexes nothing: each call must pass `project_dir`, the absolute path of a repository, and one without it is refused at once. Any call may pass `project_dir`, so one server can answer for several repositories. Over MCP, `analyze` and `update` block until they are done (a large Rust workspace of 847 code files took 25 s) and return the result. Pass `waitSeconds` for an early answer: still running then, the reply has `status: "running"` and a `job_id`, and one `job_status` call waits until that job ends. `CHISEL_MCP_WAIT_SECS` caps every such wait for a client with a short call timeout. A job stops after `CHISEL_JOB_TIME_LIMIT_SECS` (six hours) and fails, saying so.
 
 The snapshot goes to `<project>/.chisel/store` unless `CHISEL_STORAGE_DIR` says otherwise. Any stdio MCP client works the same way. `chisel serve --port 8377` is a separate JSON HTTP API (`GET /health`, `GET /tools`, `POST /call`), not an MCP URL.
 
-The agent loop: call `analyze` once, `diff_impact` after each edit to pick which tests to run (grep finds names; Chisel knows which tests call the code you changed, and their callers), run those tests, then `record_result`. Work in a git worktree? Pass `worktree_root` (CLI `--worktree`), or start the server inside the worktree: Chisel answers for that tree from the main checkout's snapshot. Committed work: `since: "main"`. When something needs doing, the response has a `status` (`no_data`: call `analyze`; `stale_db`: call `update`), and most responses suggest `next_steps`. The full calling contract is in [AGENTS.md](AGENTS.md). A ready-made Claude Code skill is in [skills/SKILL.md](skills/SKILL.md).
+The agent loop: `diff_impact` after each edit answers "which tests do I need to run for what I just changed" (grep finds names; Chisel knows which tests call the code you changed, and their callers) and gives the commands in `run`; run those tests, then `record_result` each one. Nothing to set up: the first read tool call on a project never analysed analyses it, then answers (over MCP it waits up to 90 s, `CHISEL_MCP_WAIT_SECS`; still running then, the reply is an error with `status: "building"` and the `job_id`, never an empty answer). After results are recorded, `diff_impact` says which reached tests have a result on this exact tree (`tested_on_tree`) and which do not (`not_run_on_tree`). A failure recorded becomes an issue; a pass on the same tree closes it as flaky, still listed by `issues`. Work in a git worktree? Pass `worktree_root` (CLI `--worktree`), or start the server inside the worktree: Chisel answers for that tree from the main checkout's snapshot. Committed work: `since: "main"`. When something needs doing, the response has a `status` (`building`: wait on its `job_id`; `stale_db`: call `update`), errors and not-ready answers are marked `isError`, and most responses suggest `next_steps`, naming only tools that are switched on. `chisel ready --json` says in one line whether Chisel can answer here now. The full calling contract is in [AGENTS.md](AGENTS.md). A ready-made Claude Code skill is in [skills/SKILL.md](skills/SKILL.md).
 
 ## CLI in 30 seconds
 
@@ -50,6 +50,7 @@ chisel diff-impact --worktree /path/to/wt  # the same, for another git worktree,
 chisel suggest-tests src/engine/analyze.rs # ranked tests for one file
 chisel triage                              # top risky files, untested code, stale tests
 chisel run -- pytest tests/                # run tests and record pass/fail
+chisel ready --json                        # one line: can Chisel answer here now, and what to run if not
 ```
 
 `chisel --help` lists every command and `chisel <command> --help` shows its flags. With `--json`, branch on `status`: `error` and `git_error` exit 1, a usage error (unknown command or flag) exits 2, everything else exits 0.
@@ -58,14 +59,14 @@ chisel run -- pytest tests/                # run tests and record pass/fail
 
 | Tool | Answers |
 |---|---|
-| `analyze`, `update` | Build or incrementally refresh the snapshot. `start_job`, `job_status`, `cancel_job` run them in the background. |
-| `diff_impact` | Which tests should I run after this edit? Tests you changed first, then tests that call the changed functions and tests of their callers, ranked by how much of the change they reach. Guard tests and always-run rules come per test file in `guards`. `run` holds narrow commands. `since` covers committed work. |
+| `analyze`, `update` | Build or incrementally refresh the snapshot; they block until done (`waitSeconds` for an early `job_id`). `job_status` waits for a job and returns its result; `cancel_job` stops one; `start_job` starts one without waiting. |
+| `diff_impact` | Which tests do I need to run for what I just changed? Tests you changed first, then tests that call the changed functions and tests of their callers, ranked by how much of the change they reach. Guard tests and always-run rules come per test file in `guards`. `run` holds narrow commands. `since` covers committed work. Once results are recorded, `not_run_on_tree` lists the reached tests with no result on this tree. |
 | `impact`, `suggest_tests` | Which tests cover these files, ranked? |
 | `triage`, `risk_map`, `test_gaps` | Where is risk: churn, coupling, coverage gaps, one-author code, flaky tests? |
-| `churn`, `coupling`, `history` | How often does this change, and what changes with it? |
+| `churn`, `coupling`, `history` | How often does this change, and what changes with it? `coupling` with `branches` (CLI `--branches`): which files do two or more live branches change, since their merge-base with main (the files that conflict at every merge)? |
 | `ownership`, `who_reviews` | Who wrote it, and who maintains it now? |
 | `stale_tests` | Which tests point at code that no longer exists? |
-| `record_result`, `stats`, `optimize_storage` | Feed results back (with a failure's message and the OS; a pass keeps the commit and the git tree it ran against, so a pass on uncommitted work still matches once that work is committed), read counts and which tests have not passed since a commit or never ran on an OS, compact the snapshot. |
+| `record_result`, `stats`, `optimize_storage` | Feed results back (with a failure's message and the OS; every result keeps the git tree it ran against, a pass the commit too, so a pass on uncommitted work still matches once that work is committed; the reply carries `evidence`, the pointer an Adsertio claim takes as it is; a failure opens an issue), read counts and which tests have not passed since a commit or never ran on an OS, compact the snapshot. |
 | `issues`, `issue`, `trace` | Which tests are failing, what probably broke them, and what fixed them before. |
 | `acquire_file_lock` and five more lock tools | Advisory locks with a `purpose` note so parallel agents see who is editing what. |
 
@@ -75,10 +76,10 @@ Every MCP tool belongs to one group. When Chisel runs next to other tools that a
 
 | Group | Tools | Overlaps with |
 |---|---|---|
-| `core` (always on) | `analyze`, `update`, `diff_impact`, `impact`, `suggest_tests`, `record_result`, `stats` | none |
+| `core` (always on) | `analyze`, `update`, `diff_impact`, `impact`, `suggest_tests`, `record_result`, `stats`, `job_status`, `cancel_job` | none |
 | `risk` | `risk_map`, `test_gaps`, `triage`, `stale_tests` | none |
 | `history` | `churn`, `ownership`, `coupling`, `history`, `who_reviews` | other suite tools' git history lookups |
-| `maintenance` | `start_job`, `job_status`, `cancel_job`, `optimize_storage` | none |
+| `maintenance` | `start_job`, `optimize_storage` | none |
 | `locks` | `acquire_file_lock`, `release_file_lock`, `refresh_file_lock`, `check_file_lock`, `check_locks`, `list_file_locks` | Trammel step claims, CoordinationHub leases |
 | `issues` | `issues`, `issue`, `trace` | none |
 
@@ -86,7 +87,9 @@ Every MCP tool belongs to one group. When Chisel runs next to other tools that a
 "env": {"CHISEL_DISABLE": "locks,history"}
 ```
 
-An unknown name, or `core` (or a core tool) in `CHISEL_DISABLE`, stops the server with exit code 2 and a one-line message listing the valid groups and tools. Calling a hidden tool returns an error that says which variable to change.
+An unknown name, or `core` (or a core tool) in `CHISEL_DISABLE`, stops the server with exit code 2 and a one-line message listing the valid groups and tools. Calling a hidden tool returns an error that says which variable to change. No hint or `next_steps` entry names a hidden tool. In `tools/list`, tools that change nothing but Chisel's own rebuildable snapshot carry `"annotations": {"readOnlyHint": true}`: every reader, `analyze`, `update`, `job_status` and the lock checks; not `record_result`, `start_job`, `cancel_job`, `optimize_storage` or the lock writers.
+
+Behind Mem-Harness (`MEM_HARNESS=1`), tool names in hints, summaries and `next_steps` carry `MEM_HARNESS_TOOL_PREFIX` (`chisel_diff_impact`), the instructions leave out standalone set-up advice, and the server's working directory is the project even when it is not a git repository.
 
 ### Choosing groups (for agents)
 

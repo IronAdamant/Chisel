@@ -6,11 +6,11 @@ mod callers;
 mod issues;
 pub use issues::CaptureSummary;
 mod history_churn;
+mod overlay;
 mod query;
 mod resolve;
 mod rust_tests;
 mod selection;
-mod overlay;
 pub use overlay::{git_root, linked_worktree};
 mod locks;
 
@@ -39,11 +39,70 @@ pub(crate) struct LiveJob {
     /// The finished job's reply (`completed`) or error (`failed`), for `job_status`.
     result: Option<Value>,
     error: Option<String>,
+    /// When the job started: a job past `job_time_limit` stops as a cancel would.
+    started: std::time::Instant,
+}
+
+/// The longest one `analyze` or `update` job may run (`CHISEL_JOB_TIME_LIMIT_SECS`, default six
+/// hours). Past it the job stops between files and ends `failed`, naming the limit.
+pub(crate) fn job_time_limit() -> std::time::Duration {
+    let secs = std::env::var("CHISEL_JOB_TIME_LIMIT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(6 * 3600);
+    std::time::Duration::from_secs(secs)
+}
+
+/// The job ran past `job_time_limit`.
+pub(crate) fn job_over_time(id: &str) -> bool {
+    job_lock()
+        .lock()
+        .ok()
+        .and_then(|jobs| {
+            jobs.iter()
+                .find(|j| j.id == id)
+                .map(|j| j.started.elapsed() > job_time_limit())
+        })
+        .unwrap_or(false)
 }
 
 pub(crate) fn job_lock() -> &'static Mutex<Vec<LiveJob>> {
     static JOBS: Mutex<Vec<LiveJob>> = Mutex::new(Vec::new());
     &JOBS
+}
+
+/// `MEM_HARNESS_TOOL_PREFIX`: behind Mem-Harness an agent sees tool `x` as this prefix plus `x`
+/// (`chisel_` + `diff_impact`). Empty when unset. Every hint that names a tool uses it.
+pub(crate) fn tool_prefix() -> String {
+    std::env::var("MEM_HARNESS_TOOL_PREFIX").unwrap_or_default()
+}
+
+/// `MEM_HARNESS=1`: running behind Mem-Harness, which starts this server in the project root and
+/// owns the configuration, so advice for a standalone set-up is left out.
+pub(crate) fn under_harness() -> bool {
+    std::env::var("MEM_HARNESS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// A one-line account of an `analyze` or `update` reply, for a job's `summary`.
+pub(crate) fn result_counts(result: &Value) -> String {
+    let n = |k: &str| result.get(k).and_then(|v| v.as_i64());
+    if let Some(files) = n("code_files_scanned") {
+        return format!(
+            "{files} code files, {} code units, {} test units, {} test edges, {} commits",
+            n("code_units_found").unwrap_or(0),
+            n("test_units_found").unwrap_or(0),
+            n("test_edges_built").unwrap_or(0),
+            n("commits_parsed").unwrap_or(0)
+        );
+    }
+    if let Some(files) = n("files_updated") {
+        return format!(
+            "{files} files re-indexed, {} new commits",
+            n("new_commits").unwrap_or(0)
+        );
+    }
+    "done".to_string()
 }
 
 pub(crate) const UNASSIGNED_SHARD: &str = "_unassigned";
@@ -52,7 +111,9 @@ pub(crate) fn shard_name_for<'a>(file: &str, shards: &'a [(String, String)]) -> 
     let mut best: Option<&str> = None;
     let mut best_len = 0usize;
     for (name, prefix) in shards {
-        if (file == prefix.as_str() || file.starts_with(&format!("{prefix}/"))) && prefix.len() >= best_len {
+        if (file == prefix.as_str() || file.starts_with(&format!("{prefix}/")))
+            && prefix.len() >= best_len
+        {
             best = Some(name.as_str());
             best_len = prefix.len();
         }
@@ -79,13 +140,20 @@ pub(crate) fn parse_shard_spec(spec: &str, project: &Path) -> Vec<(String, Strin
             continue;
         }
         let (name, prefix) = if let Some((name, prefix)) = part.split_once(':') {
-            (name.trim().trim_matches('/').to_string(), prefix.trim().trim_matches('/').to_string())
+            (
+                name.trim().trim_matches('/').to_string(),
+                prefix.trim().trim_matches('/').to_string(),
+            )
         } else {
             (part.to_string(), part.to_string())
         };
         if let Some(base) = prefix.strip_suffix("/*") {
             let base = base.trim_matches('/');
-            let dir = if base.is_empty() { project.to_path_buf() } else { project.join(base) };
+            let dir = if base.is_empty() {
+                project.to_path_buf()
+            } else {
+                project.join(base)
+            };
             let mut kids = Vec::new();
             if let Ok(rd) = fs::read_dir(&dir) {
                 for ent in rd.flatten() {
@@ -96,7 +164,11 @@ pub(crate) fn parse_shard_spec(spec: &str, project: &Path) -> Vec<(String, Strin
                     if child.starts_with('.') {
                         continue;
                     }
-                    let rel = if base.is_empty() { child } else { format!("{base}/{child}") };
+                    let rel = if base.is_empty() {
+                        child
+                    } else {
+                        format!("{base}/{child}")
+                    };
                     kids.push(rel);
                 }
             }
@@ -120,12 +192,18 @@ pub(crate) fn shards_from_toml(text: &str) -> Option<String> {
     }
     let mut parts = Vec::new();
     for raw in text[start + 1..end].split(',') {
-        let part = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == ' ');
+        let part = raw
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == ' ');
         if !part.is_empty() {
             parts.push(part.to_string());
         }
     }
-    if parts.is_empty() { None } else { Some(parts.join(",")) }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
 }
 
 pub(crate) fn load_shard_config(project: &Path) -> Vec<(String, String)> {
@@ -151,9 +229,15 @@ pub(crate) fn job_should_stop(id: &str, dir: &Path) -> bool {
     if job_cancel_path(dir, id).exists() {
         return true;
     }
-    job_lock().lock().ok().and_then(|jobs| {
-        jobs.iter().find(|j| j.id == id).map(|j| j.cancel || j.status == "cancelled")
-    }).unwrap_or(false)
+    job_lock()
+        .lock()
+        .ok()
+        .and_then(|jobs| {
+            jobs.iter().find(|j| j.id == id).map(|j| {
+                j.cancel || j.status == "cancelled" || j.started.elapsed() > job_time_limit()
+            })
+        })
+        .unwrap_or(false)
 }
 
 pub(crate) fn set_job_outcome(id: &str, result: Option<Value>, error: Option<String>) {
@@ -174,21 +258,48 @@ pub(crate) fn set_job(id: &str, status: &str, progress: i64) {
     }
 }
 
-const NO_DATA_MSG: &str = "No analysis data. Run 'chisel analyze' on this project first.";
+const NO_DATA_MSG: &str = "No analysis data: the snapshot holds no code units. Call analyze; if it already ran, it found no code file Chisel reads in this project.";
+
+/// Read tools that need the snapshot. On a project never analysed, the first call analyses it
+/// (MCP: as a job, waited for up to `first_use_wait`) and then answers.
+pub(crate) const FIRST_USE_TOOLS: [&str; 14] = [
+    "diff_impact",
+    "suggest_tests",
+    "impact",
+    "test_gaps",
+    "risk_map",
+    "stale_tests",
+    "triage",
+    "stats",
+    "churn",
+    "ownership",
+    "coupling",
+    "history",
+    "who_reviews",
+    "trace",
+];
 
 pub(crate) fn missing_arg(tool: &str, field: &str) -> Value {
     let mut value = Value::object(vec![
         ("status".into(), Value::String("error".into())),
-        ("message".into(), Value::String(format!("{tool} requires {field}"))),
+        (
+            "message".into(),
+            Value::String(format!("{tool} requires {field}")),
+        ),
     ]);
     if tool == "suggest_tests" && field == "file_path" {
-        value.insert("hint", Value::String("Pass the source file to rank tests for.".into()));
+        value.insert(
+            "hint",
+            Value::String("Pass the source file to rank tests for.".into()),
+        );
     }
     value
 }
 
 pub(crate) fn argument_missing(args: &Value, field: &str, ty: &str) -> bool {
-    let Some(value) = args.get(field) else { return true };
+    let Some(value) = args.get(field) else {
+        return true;
+    };
     match value {
         Value::Null => true,
         Value::String(text) if text.is_empty() => true,
@@ -215,7 +326,12 @@ pub(crate) enum AutoPlan {
     Skip(&'static str),
     /// More files changed than the inline limit: an `update` job was started (or one was
     /// already running) and the read answers from the snapshot as it is.
-    Queued { reason: &'static str, job_id: String, changed: usize, limit: usize },
+    Queued {
+        reason: &'static str,
+        job_id: String,
+        changed: usize,
+        limit: usize,
+    },
 }
 
 /// `diff_impact` rows listed unless `limit` says otherwise; the rest is summarised in groups.
@@ -280,6 +396,12 @@ pub struct Engine {
     /// `auto_queued` with its `job_id` when it is still running then; `job_status` waits as long
     /// for the job to finish. `None` (CLI, HTTP, library): calls run to completion.
     pub call_budget: Option<std::time::Duration>,
+    /// Set when this call found no snapshot and analysed the project first: the line the reply
+    /// carries in `analyzed_first`.
+    first_analyzed: Option<String>,
+    /// `record_result` with `worktree_root`: the checkout the tests ran in, whose HEAD and tree
+    /// the result names. `None`: the project itself.
+    result_root: Option<PathBuf>,
     /// `impact`/`diff_impact` depth: 1 is direct edges only; 2 and 3 add tests of the changed
     /// functions' callers, and their callers.
     pub impact_depth: usize,
@@ -307,7 +429,8 @@ pub struct Engine {
 
 impl Engine {
     pub fn open(project_dir: &Path, storage_dir: Option<&Path>) -> Result<Self, String> {
-        let project_dir = fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+        let project_dir =
+            fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
         let storage = match storage_dir {
             Some(p) => p.to_path_buf(),
             None => project_dir.join(".chisel"),
@@ -342,6 +465,8 @@ impl Engine {
             default_worktree: None,
             inline_jobs: false,
             call_budget: None,
+            first_analyzed: None,
+            result_root: None,
             impact_depth: DEFAULT_IMPACT_DEPTH,
             directory: None,
             source_reads: 0,
@@ -369,6 +494,10 @@ impl Engine {
         self.git.set_runner(runner);
     }
 
+    /// `tool` as the agent sees it (with `MEM_HARNESS_TOOL_PREFIX`).
+    pub(crate) fn tool_name(&self, tool: &str) -> String {
+        format!("{}{tool}", tool_prefix())
+    }
 }
 
 /// Where to read a project file. An overlay names main's checkout and the files there that hold
@@ -380,8 +509,14 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    pub(crate) fn new(root: &Path, base: Option<(PathBuf, std::sync::Arc<std::collections::HashSet<String>>)>) -> Self {
-        Sources { root: root.to_path_buf(), base }
+    pub(crate) fn new(
+        root: &Path,
+        base: Option<(PathBuf, std::sync::Arc<std::collections::HashSet<String>>)>,
+    ) -> Self {
+        Sources {
+            root: root.to_path_buf(),
+            base,
+        }
     }
 
     pub(crate) fn path(&self, rel: &str) -> PathBuf {
@@ -400,14 +535,19 @@ impl Sources {
             }
             (dir.clone(), std::sync::Arc::new(set))
         });
-        Sources { root: self.root.clone(), base }
+        Sources {
+            root: self.root.clone(),
+            base,
+        }
     }
 }
 
 impl Engine {
     /// Where to read `rel`'s content.
     pub(crate) fn sources(&self) -> Sources {
-        self.source_base.clone().unwrap_or_else(|| Sources::new(&self.project_dir, None))
+        self.source_base
+            .clone()
+            .unwrap_or_else(|| Sources::new(&self.project_dir, None))
     }
 }
 
@@ -416,15 +556,14 @@ pub(crate) fn test_file_patterns() -> &'static str {
     "test_*.py, *_test.py, *_test.go, *_test.rs, tests/*.rs, *_test.dart, *_spec.rb, test_*.rb, *.test.js, *.test.jsx, *.test.ts, *.test.tsx, *.spec.js, *.spec.jsx, *.spec.ts, *.spec.tsx, *Test.cs, *Tests.cs, *Test.java, Test*.java, *Test.kt, *Test.swift, *Tests.swift, *Test.php"
 }
 
-pub(crate) fn analyze_hint(test_files: i64) -> String {
-    if test_files == 0 {
+/// The analyze summary's hint: only when no test file matched, which is worth saying.
+pub(crate) fn analyze_hint(test_files: i64) -> Option<String> {
+    (test_files == 0).then(|| {
         format!(
-            "No test files matched {}. Rust #[test] functions are still recorded when a file is not named like a test. For large repos, use start_job with kind='analyze' to avoid MCP timeouts.",
+            "No test files matched {}. Rust #[test] functions are still recorded when a file is not named like a test.",
             test_file_patterns()
         )
-    } else {
-        "For large repos, use start_job with kind='analyze' to avoid MCP timeouts.".into()
-    }
+    })
 }
 
 pub(crate) fn stale_status() -> Value {
@@ -445,6 +584,13 @@ pub(crate) fn push_extractor_warnings(summary: &mut Vec<(crate::json::SharedStr,
     ));
 }
 
+/// The Adsertio evidence pointer for a recorded test result. The path stays the logical
+/// `.chisel/store` wherever `CHISEL_STORAGE_DIR` puts the snapshot (Adsertio reads that
+/// variable); an `adsertio_claim` accepts it as it is.
+pub(crate) fn evidence_pointer(test_id: &str) -> String {
+    format!("chisel:.chisel/store#test:{test_id}")
+}
+
 pub(crate) fn normalize_test_id(id: &str) -> String {
     let id = id.trim();
     let Some((path, rest)) = id.split_once("::") else {
@@ -462,15 +608,25 @@ pub(crate) fn prune_old_results(doc: &mut Value, now: f64) {
         doc.insert("test_results", Value::Array(Vec::new()));
     }
     if let Some(results) = doc.get_mut("test_results").and_then(|v| v.as_array_mut()) {
-        results.retain(|row| match row.get("recorded_at").and_then(|v| v.as_f64()) {
-            Some(when) => when >= cutoff,
-            None => true,
-        });
+        results.retain(
+            |row| match row.get("recorded_at").and_then(|v| v.as_f64()) {
+                Some(when) => when >= cutoff,
+                None => true,
+            },
+        );
     }
 }
 
 pub(crate) fn append_test_result(doc: &mut Value, test_id: &str, passed: bool, now: f64) {
-    append_test_result_full(doc, test_id, passed, now, None, None, Some(std::env::consts::OS));
+    append_test_result_full(
+        doc,
+        test_id,
+        passed,
+        now,
+        None,
+        None,
+        Some(std::env::consts::OS),
+    );
 }
 
 /// Longest failure message kept with a result (a test's own words when its run is gone).
@@ -478,7 +634,15 @@ pub(crate) const RESULT_MESSAGE_CHARS: usize = 300;
 
 /// One `test_results` row. `message` is kept for a failure only, cut to
 /// `RESULT_MESSAGE_CHARS`; `platform` is the OS it ran on (`windows`, `linux`, `macos`).
-pub(crate) fn append_test_result_full(doc: &mut Value, test_id: &str, passed: bool, now: f64, duration_ms: Option<f64>, message: Option<&str>, platform: Option<&str>) {
+pub(crate) fn append_test_result_full(
+    doc: &mut Value,
+    test_id: &str,
+    passed: bool,
+    now: f64,
+    duration_ms: Option<f64>,
+    message: Option<&str>,
+    platform: Option<&str>,
+) {
     if doc.get("test_results").and_then(|v| v.as_array()).is_none() {
         doc.insert("test_results", Value::Array(Vec::new()));
     }
@@ -506,9 +670,15 @@ pub(crate) fn append_test_result_full(doc: &mut Value, test_id: &str, passed: bo
 /// failed). Read before recording a failure: `N > 0` is "first failure after N passes".
 pub(crate) fn passes_in_a_row(doc: &Value, test_id: &str) -> usize {
     let id = normalize_test_id(test_id);
-    let Some(results) = doc.get("test_results").and_then(|v| v.as_array()) else { return 0 };
+    let Some(results) = doc.get("test_results").and_then(|v| v.as_array()) else {
+        return 0;
+    };
     let mut n = 0;
-    for row in results.iter().rev().filter(|r| r.get("test_id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+    for row in results
+        .iter()
+        .rev()
+        .filter(|r| r.get("test_id").and_then(|v| v.as_str()) == Some(id.as_str()))
+    {
         if row.get("passed").and_then(|v| v.as_bool()) == Some(true) {
             n += 1;
         } else {
@@ -522,7 +692,10 @@ pub(crate) fn passes_in_a_row(doc: &Value, test_id: &str) -> usize {
 /// tell, `tree` (the working tree the tests ran against, uncommitted work included) and `dirty`
 /// (that tree is not HEAD's).
 pub(crate) fn pass_entry(commit: &str, now: f64, tree: Option<&git::WorkTree>) -> Value {
-    let mut row = vec![("commit".into(), Value::String(commit.to_string())), ("at".into(), Value::Float(now))];
+    let mut row = vec![
+        ("commit".into(), Value::String(commit.to_string())),
+        ("at".into(), Value::Float(now)),
+    ];
     if let Some(t) = tree {
         row.push(("tree".into(), Value::String(t.tree.clone())));
         row.push(("dirty".into(), Value::Bool(t.dirty)));
@@ -531,8 +704,18 @@ pub(crate) fn pass_entry(commit: &str, now: f64, tree: Option<&git::WorkTree>) -
 }
 
 /// Records a pass in `test_passes` (test id -> commit, tree and time of its last pass).
-pub(crate) fn note_pass(doc: &mut Value, test_id: &str, commit: &str, now: f64, tree: Option<&git::WorkTree>) {
-    let mut pass_map: Vec<(crate::json::SharedStr, Value)> = doc.get("test_passes").and_then(|v| v.as_object()).map(|o| o.to_vec()).unwrap_or_default();
+pub(crate) fn note_pass(
+    doc: &mut Value,
+    test_id: &str,
+    commit: &str,
+    now: f64,
+    tree: Option<&git::WorkTree>,
+) {
+    let mut pass_map: Vec<(crate::json::SharedStr, Value)> = doc
+        .get("test_passes")
+        .and_then(|v| v.as_object())
+        .map(|o| o.to_vec())
+        .unwrap_or_default();
     let entry = pass_entry(commit, now, tree);
     match pass_map.iter_mut().find(|(k, _)| k == test_id) {
         Some(slot) => slot.1 = entry,
@@ -583,15 +766,24 @@ pub(crate) fn flakiness_trend(results: &[Value], test_id: &str, now: f64) -> Opt
     let oldest = (1..4).rev().find(|i| total[*i] > 0)?;
     let newest_rate = failed[0] as f64 / total[0] as f64;
     let oldest_rate = failed[oldest] as f64 / total[oldest] as f64;
-    Some(crate::json::py_round((newest_rate - oldest_rate).clamp(-1.0, 1.0), 4))
+    Some(crate::json::py_round(
+        (newest_rate - oldest_rate).clamp(-1.0, 1.0),
+        4,
+    ))
 }
 
 pub(crate) fn mean_flakiness(ids: &BTreeSet<String>, results: &[Value], now: f64) -> Option<f64> {
-    let vals: Vec<f64> = ids.iter().filter_map(|id| flakiness_trend(results, id, now)).collect();
+    let vals: Vec<f64> = ids
+        .iter()
+        .filter_map(|id| flakiness_trend(results, id, now))
+        .collect();
     if vals.is_empty() {
         return None;
     }
-    Some(crate::json::py_round(vals.iter().sum::<f64>() / vals.len() as f64, 4))
+    Some(crate::json::py_round(
+        vals.iter().sum::<f64>() / vals.len() as f64,
+        4,
+    ))
 }
 
 pub(crate) fn apply_failure(relevance: f64, rate: f64) -> (f64, f64, f64) {
@@ -599,13 +791,19 @@ pub(crate) fn apply_failure(relevance: f64, rate: f64) -> (f64, f64, f64) {
         return (relevance, 0.0, 1.0);
     }
     let boost = 1.0 + 0.5 * rate;
-    (relevance * boost, crate::json::py_round(rate, 4), crate::json::py_round(boost, 4))
+    (
+        relevance * boost,
+        crate::json::py_round(rate, 4),
+        crate::json::py_round(boost, 4),
+    )
 }
 
 pub(crate) fn failure_rate_map(results: &[Value]) -> BTreeMap<String, f64> {
     let mut totals: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     for row in results {
-        let Some(id) = row.get("test_id").and_then(|v| v.as_str()) else { continue };
+        let Some(id) = row.get("test_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
         if id.is_empty() {
             continue;
         }
@@ -615,16 +813,30 @@ pub(crate) fn failure_rate_map(results: &[Value]) -> BTreeMap<String, f64> {
             slot.1 += 1;
         }
     }
-    totals.into_iter().filter(|(_, (total, _))| *total > 0).map(|(id, (total, failed))| (id, failed as f64 / total as f64)).collect()
+    totals
+        .into_iter()
+        .filter(|(_, (total, _))| *total > 0)
+        .map(|(id, (total, failed))| (id, failed as f64 / total as f64))
+        .collect()
 }
 
 pub(crate) fn duration_cv_map(results: &[Value]) -> BTreeMap<String, f64> {
     let mut samples: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
     for row in results {
-        let Some(id) = row.get("test_id").and_then(|v| v.as_str()) else { continue };
-        let Some(duration) = row.get("duration_ms").and_then(|v| v.as_f64()) else { continue };
-        let when = row.get("recorded_at").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        samples.entry(id.to_string()).or_default().push((when, duration));
+        let Some(id) = row.get("test_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(duration) = row.get("duration_ms").and_then(|v| v.as_f64()) else {
+            continue;
+        };
+        let when = row
+            .get("recorded_at")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        samples
+            .entry(id.to_string())
+            .or_default()
+            .push((when, duration));
     }
     let mut out = BTreeMap::new();
     for (id, mut pairs) in samples {
@@ -643,14 +855,26 @@ pub(crate) fn duration_cv_map(results: &[Value]) -> BTreeMap<String, f64> {
     out
 }
 
-pub(crate) fn test_instability(ids: &BTreeSet<String>, rates: &BTreeMap<String, f64>, cvs: &BTreeMap<String, f64>) -> f64 {
+pub(crate) fn test_instability(
+    ids: &BTreeSet<String>,
+    rates: &BTreeMap<String, f64>,
+    cvs: &BTreeMap<String, f64>,
+) -> f64 {
     if ids.is_empty() {
         return 0.0;
     }
     let rate_vals: Vec<f64> = ids.iter().filter_map(|id| rates.get(id).copied()).collect();
     let cv_vals: Vec<f64> = ids.iter().filter_map(|id| cvs.get(id).copied()).collect();
-    let fail_component = if rate_vals.is_empty() { 0.0 } else { rate_vals.iter().sum::<f64>() / rate_vals.len() as f64 };
-    let cv_component = if cv_vals.is_empty() { 0.0 } else { cv_vals.iter().sum::<f64>() / cv_vals.len() as f64 };
+    let fail_component = if rate_vals.is_empty() {
+        0.0
+    } else {
+        rate_vals.iter().sum::<f64>() / rate_vals.len() as f64
+    };
+    let cv_component = if cv_vals.is_empty() {
+        0.0
+    } else {
+        cv_vals.iter().sum::<f64>() / cv_vals.len() as f64
+    };
     if rate_vals.is_empty() && cv_vals.is_empty() {
         0.0
     } else if rate_vals.is_empty() {
@@ -673,7 +897,13 @@ pub(crate) struct ChurnCounts {
     pub deletions: i64,
 }
 
-pub(crate) fn churn_row(rel: &str, unit: &str, counts: ChurnCounts, last: &str, score: f64) -> Value {
+pub(crate) fn churn_row(
+    rel: &str,
+    unit: &str,
+    counts: ChurnCounts,
+    last: &str,
+    score: f64,
+) -> Value {
     Value::object(vec![
         ("file_path".into(), Value::String(rel.into())),
         ("unit_name".into(), Value::String(unit.into())),
@@ -681,7 +911,14 @@ pub(crate) fn churn_row(rel: &str, unit: &str, counts: ChurnCounts, last: &str, 
         ("distinct_authors".into(), Value::Int(counts.authors)),
         ("total_insertions".into(), Value::Int(counts.insertions)),
         ("total_deletions".into(), Value::Int(counts.deletions)),
-        ("last_changed".into(), if last.is_empty() { Value::Null } else { Value::String(last.into()) }),
+        (
+            "last_changed".into(),
+            if last.is_empty() {
+                Value::Null
+            } else {
+                Value::String(last.into())
+            },
+        ),
         ("churn_score".into(), Value::Float(score)),
     ])
 }
@@ -702,10 +939,23 @@ pub(crate) fn unit_obj(rel: &str, u: &CodeUnit, hash: &str) -> Value {
 /// without being a test file itself: fixtures, sample projects, mocks, helpers.
 /// `risk_map` and `test_gaps` leave it out when `exclude_tests` is on.
 pub(crate) fn is_test_support_path(path: &str) -> bool {
-    const DIRS: [&str; 10] = ["tests", "test", "__tests__", "testdata", "test_data", "fixtures", "__fixtures__", "__mocks__", "spec", "testing"];
+    const DIRS: [&str; 10] = [
+        "tests",
+        "test",
+        "__tests__",
+        "testdata",
+        "test_data",
+        "fixtures",
+        "__fixtures__",
+        "__mocks__",
+        "spec",
+        "testing",
+    ];
     let mut parts: Vec<&str> = path.split('/').collect();
     parts.pop();
-    parts.iter().any(|d| DIRS.iter().any(|t| d.eq_ignore_ascii_case(t)))
+    parts
+        .iter()
+        .any(|d| DIRS.iter().any(|t| d.eq_ignore_ascii_case(t)))
 }
 
 /// Default `depth` for `impact` and `diff_impact`.
@@ -716,7 +966,9 @@ pub(crate) fn is_test_unit_type(unit_type: &str) -> bool {
 }
 
 pub(crate) fn is_test_unit_row(unit: &Value) -> bool {
-    unit.get("unit_type").and_then(|v| v.as_str()).is_some_and(is_test_unit_type)
+    unit.get("unit_type")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_test_unit_type)
 }
 
 /// One classifier for "this path is a test file".
@@ -786,7 +1038,10 @@ impl ImportPathIndex {
             let normalized = path.replace('\\', "/");
             let mut rest = normalized.as_str();
             loop {
-                by_suffix.entry(rest.to_string()).or_default().push(path.clone());
+                by_suffix
+                    .entry(rest.to_string())
+                    .or_default()
+                    .push(path.clone());
                 if let Some((_, tail)) = rest.split_once('/') {
                     rest = tail;
                 } else {
@@ -810,7 +1065,10 @@ impl ImportPathIndex {
             }
         }
         key.push_str(".py");
-        self.by_suffix.get(&key).map(|v| v.as_slice()).unwrap_or(&[])
+        self.by_suffix
+            .get(&key)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 }
 
@@ -821,7 +1079,9 @@ pub(crate) fn resolved_import_files(deps: &[Dep], units: &[Value]) -> BTreeSet<S
 pub(crate) fn resolve_deps(deps: &[Dep], index: &ImportPathIndex) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for dep in deps {
-        let Some(module) = dep.module_path.as_deref() else { continue };
+        let Some(module) = dep.module_path.as_deref() else {
+            continue;
+        };
         for path in index.files_for_module(module) {
             out.insert(path.clone());
         }
@@ -839,21 +1099,34 @@ pub(crate) fn bare_name_index(units: &[Value]) -> BTreeMap<String, Vec<(String, 
             continue;
         }
         let bare = name.rsplit('.').next().unwrap_or(name);
-        index.entry(name.to_string()).or_default().push((id.to_string(), path.to_string()));
+        index
+            .entry(name.to_string())
+            .or_default()
+            .push((id.to_string(), path.to_string()));
         if bare != name {
-            index.entry(bare.to_string()).or_default().push((id.to_string(), path.to_string()));
+            index
+                .entry(bare.to_string())
+                .or_default()
+                .push((id.to_string(), path.to_string()));
         }
     }
     index
 }
 
-pub(crate) fn match_dep(from_file: &str, dep: &Dep, units: &[Value], resolved: &BTreeSet<String>, index: &BTreeMap<String, Vec<(String, String)>>) -> Vec<String> {
+pub(crate) fn match_dep(
+    from_file: &str,
+    dep: &Dep,
+    units: &[Value],
+    resolved: &BTreeSet<String>,
+    index: &BTreeMap<String, Vec<(String, String)>>,
+) -> Vec<String> {
     let mut matched = Vec::new();
     if matches!(dep.dep_type.as_str(), "tainted_import" | "dynamic_import") {
         if let Some(module) = dep.module_path.as_deref() {
             for u in units {
                 let path = u.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-                let path_ok = extract::matches_import_path(path, module) || extract::matches_relative_import(from_file, path, module);
+                let path_ok = extract::matches_import_path(path, module)
+                    || extract::matches_relative_import(from_file, path, module);
                 if path_ok {
                     if let Some(id) = u.get("id").and_then(|v| v.as_str()) {
                         matched.push(id.to_string());
@@ -866,7 +1139,8 @@ pub(crate) fn match_dep(from_file: &str, dep: &Dep, units: &[Value], resolved: &
     if let Some(module) = dep.module_path.as_deref() {
         if let Some(cands) = index.get(&dep.name) {
             for (id, path) in cands {
-                let path_ok = extract::matches_import_path(path, module) || extract::matches_relative_import(from_file, path, module);
+                let path_ok = extract::matches_import_path(path, module)
+                    || extract::matches_relative_import(from_file, path, module);
                 if path_ok {
                     matched.push(id.clone());
                 }
@@ -887,31 +1161,66 @@ pub(crate) fn match_dep(from_file: &str, dep: &Dep, units: &[Value], resolved: &
 }
 
 pub(crate) fn commits_from_store(doc: &Value) -> Vec<crate::git::Commit> {
-    let commits = doc.get("commits").and_then(|v| v.as_array()).map(|a| a.to_vec()).unwrap_or_default();
-    let files = doc.get("commit_files").and_then(|v| v.as_array()).map(|a| a.to_vec()).unwrap_or_default();
+    let commits = doc
+        .get("commits")
+        .and_then(|v| v.as_array())
+        .map(|a| a.to_vec())
+        .unwrap_or_default();
+    let files = doc
+        .get("commit_files")
+        .and_then(|v| v.as_array())
+        .map(|a| a.to_vec())
+        .unwrap_or_default();
     let mut by_hash: BTreeMap<String, Vec<crate::git::GitFile>> = BTreeMap::new();
     for row in files {
-        let hash = row.get("hash").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let hash = row
+            .get("hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if hash.is_empty() {
             continue;
         }
         by_hash.entry(hash).or_default().push(crate::git::GitFile {
-            path: row.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            path: row
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
             insertions: row.get("insertions").and_then(|v| v.as_i64()).unwrap_or(0),
             deletions: row.get("deletions").and_then(|v| v.as_i64()).unwrap_or(0),
         });
     }
-    commits.into_iter().filter_map(|row| {
-        let hash = row.get("hash").and_then(|v| v.as_str())?.to_string();
-        Some(crate::git::Commit {
-            hash: hash.clone(),
-            author: row.get("author").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            author_email: row.get("author_email").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            date: row.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            message: row.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            files: by_hash.remove(&hash).unwrap_or_default(),
+    commits
+        .into_iter()
+        .filter_map(|row| {
+            let hash = row.get("hash").and_then(|v| v.as_str())?.to_string();
+            Some(crate::git::Commit {
+                hash: hash.clone(),
+                author: row
+                    .get("author")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                author_email: row
+                    .get("author_email")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                date: row
+                    .get("date")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                message: row
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                files: by_hash.remove(&hash).unwrap_or_default(),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 pub(crate) fn path_stem(path: &str) -> &str {
@@ -924,7 +1233,9 @@ pub(crate) fn stem_score(source: &str, test_file: &str) -> f64 {
     let test_stem = path_stem(test_file);
     let mut score = if test_stem == source_stem {
         1.0
-    } else if !source_stem.is_empty() && (test_stem.contains(source_stem) || source_stem.contains(test_stem)) {
+    } else if !source_stem.is_empty()
+        && (test_stem.contains(source_stem) || source_stem.contains(test_stem))
+    {
         0.5
     } else {
         0.1
@@ -959,31 +1270,44 @@ where
     let slots: Mutex<Vec<Option<R>>> = Mutex::new((0..n).map(|_| None).collect());
     thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= n {
-                        break;
-                    }
-                    let value = work(&items[i]);
-                    let mut guard = slots.lock().expect("git pool");
-                    guard[i] = Some(value);
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
                 }
+                let value = work(&items[i]);
+                let mut guard = slots.lock().expect("git pool");
+                guard[i] = Some(value);
             });
         }
     });
-    slots.into_inner().expect("git pool").into_iter().map(|slot| slot.expect("pool slot filled")).collect()
+    slots
+        .into_inner()
+        .expect("git pool")
+        .into_iter()
+        .map(|slot| slot.expect("pool slot filled"))
+        .collect()
 }
 
-pub(crate) fn unit_log_tasks(files: &[String], units_by_file: &BTreeMap<String, Vec<CodeUnit>>) -> Vec<(String, String, String)> {
+pub(crate) fn unit_log_tasks(
+    files: &[String],
+    units_by_file: &BTreeMap<String, Vec<CodeUnit>>,
+) -> Vec<(String, String, String)> {
     let mut tasks = Vec::new();
     for rel in files {
-        let Some(units) = units_by_file.get(rel) else { continue };
+        let Some(units) = units_by_file.get(rel) else {
+            continue;
+        };
         for unit in units {
             if unit.unit_type != "function" && unit.unit_type != "async_function" {
                 continue;
             }
-            let bare = unit.name.rsplit('.').next().unwrap_or(&unit.name).to_string();
+            let bare = unit
+                .name
+                .rsplit('.')
+                .next()
+                .unwrap_or(&unit.name)
+                .to_string();
             tasks.push((rel.clone(), unit.name.clone(), bare));
         }
     }
@@ -992,9 +1316,21 @@ pub(crate) fn unit_log_tasks(files: &[String], units_by_file: &BTreeMap<String, 
 
 pub(crate) fn code_unit_from_row(row: &Value) -> CodeUnit {
     CodeUnit {
-        file_path: row.get("file_path").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        name: row.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        unit_type: row.get("unit_type").and_then(|v| v.as_str()).unwrap_or("function").to_string(),
+        file_path: row
+            .get("file_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        name: row
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        unit_type: row
+            .get("unit_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("function")
+            .to_string(),
         line_start: row.get("line_start").and_then(|v| v.as_i64()).unwrap_or(1) as usize,
         line_end: row.get("line_end").and_then(|v| v.as_i64()).unwrap_or(1) as usize,
     }
@@ -1014,7 +1350,10 @@ pub(crate) fn fill_branch_co_changes(git: &GitAnalyzer, doc: &mut Value) {
         store::meta_set(doc, "branch_coupling_commits", "0");
         return;
     }
-    let Some(base) = ["main", "master"].into_iter().find(|name| git.branch_exists(name)) else {
+    let Some(base) = ["main", "master"]
+        .into_iter()
+        .find(|name| git.branch_exists(name))
+    else {
         store::meta_set(doc, "branch_coupling_commits", "0");
         return;
     };
@@ -1026,7 +1365,10 @@ pub(crate) fn fill_branch_co_changes(git: &GitAnalyzer, doc: &mut Value) {
     match filled {
         Ok(commits) => {
             store::meta_set(doc, "branch_coupling_commits", &commits.len().to_string());
-            doc.insert("branch_co_changes", Value::Array(co_changes_of(&commits, 1)));
+            doc.insert(
+                "branch_co_changes",
+                Value::Array(co_changes_of(&commits, 1)),
+            );
         }
         Err(_) => store::meta_set(doc, "branch_coupling_commits", "0"),
     }
@@ -1064,8 +1406,14 @@ pub(crate) fn co_changes_of(commits: &[crate::git::Commit], min_count: i64) -> V
         }
     }
     rows.sort_by(|a, b| {
-        let na = a.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
-        let nb = b.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
+        let na = a
+            .get("co_commit_count")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let nb = b
+            .get("co_commit_count")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         nb.cmp(&na)
     });
     rows
@@ -1079,7 +1427,11 @@ pub(crate) fn walk_code(root: &Path) -> Vec<String> {
         for ent in rd.flatten() {
             let path = ent.path();
             let name = ent.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "target" || name == "node_modules" || name == "__pycache__" {
+            if name.starts_with('.')
+                || name == "target"
+                || name == "node_modules"
+                || name == "__pycache__"
+            {
                 continue;
             }
             if path.is_dir() {

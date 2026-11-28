@@ -25,22 +25,47 @@ pub const FORMAT: &str = "--format=%x1e%H|%T|%P|%an|%ae|%aN|%aE|%aI|%s";
 
 /// Extensions of `extract::detect_language`, as case-insensitive pathspecs.
 pub const CODE_EXTENSIONS: [&str; 25] = [
-    "py", "pyw", "js", "jsx", "mjs", "cjs", "ts", "tsx", "go", "rs", "cs", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hxx", "kt", "kts",
-    "swift", "php", "rb", "dart",
+    "py", "pyw", "js", "jsx", "mjs", "cjs", "ts", "tsx", "go", "rs", "cs", "java", "c", "h", "cc",
+    "cpp", "cxx", "hpp", "hxx", "kt", "kts", "swift", "php", "rb", "dart",
 ];
 
 pub fn pathspecs() -> Vec<String> {
-    CODE_EXTENSIONS.iter().map(|e| format!(":(glob,icase)**/*.{e}")).collect()
+    CODE_EXTENSIONS
+        .iter()
+        .map(|e| format!(":(glob,icase)**/*.{e}"))
+        .collect()
 }
 
 /// Arguments for the stream over `pathspecs`. Every option that config could change is pinned.
 /// `indent_heuristic` is off for line-log (which diffs with plain xdiff) and on for blame.
 pub fn stream_args(indent_heuristic: bool, pathspecs: &[String]) -> Vec<String> {
     let mut args: Vec<String> = [
-        "-c", "core.quotePath=false", "log", "-p", "-m", "-U0", "--root", "--full-history", "--sparse", "--diff-algorithm=myers",
-        if indent_heuristic { "--indent-heuristic" } else { "--no-indent-heuristic" },
-        "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
-        "--no-show-signature", FORMAT, "HEAD", "--",
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "-p",
+        "-m",
+        "-U0",
+        "--root",
+        "--full-history",
+        "--sparse",
+        "--diff-algorithm=myers",
+        if indent_heuristic {
+            "--indent-heuristic"
+        } else {
+            "--no-indent-heuristic"
+        },
+        "--inter-hunk-context=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--no-show-signature",
+        FORMAT,
+        "HEAD",
+        "--",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -51,10 +76,20 @@ pub fn stream_args(indent_heuristic: bool, pathspecs: &[String]) -> Vec<String> 
 
 /// For merges whose printed sections cannot be matched to parents: the first-parent diff names.
 pub fn first_parent_args(hashes: &[String], pathspecs: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = ["-c", "core.quotePath=false", "log", "--no-walk=unsorted", "--full-history", "--sparse", "--diff-merges=first-parent", "--name-only", "--format=%x1e%H"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut args: Vec<String> = [
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "--no-walk=unsorted",
+        "--full-history",
+        "--sparse",
+        "--diff-merges=first-parent",
+        "--name-only",
+        "--format=%x1e%H",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     args.extend(hashes.iter().cloned());
     args.push("--".into());
     args.extend(pathspecs.iter().cloned());
@@ -101,7 +136,9 @@ pub struct PatchCommit {
 
 /// Undo git's C-style quoting of a path (`"a\303\251\tb"`).
 pub fn unquote(path: &str) -> String {
-    let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else { return path.to_string() };
+    let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
+        return path.to_string();
+    };
     let bytes = inner.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -152,7 +189,14 @@ fn hunk_side(text: &str) -> Option<(usize, usize)> {
         Some((s, l)) => (s.parse::<usize>().ok()?, l.parse::<usize>().ok()?),
         None => (text.parse::<usize>().ok()?, 1),
     };
-    Some((if len == 0 { start } else { start.saturating_sub(1) }, len))
+    Some((
+        if len == 0 {
+            start
+        } else {
+            start.saturating_sub(1)
+        },
+        len,
+    ))
 }
 
 pub fn parse_stream(raw: &str) -> Vec<PatchCommit> {
@@ -211,9 +255,17 @@ pub fn parse_stream(raw: &str) -> Vec<PatchCommit> {
         if let Some(rest) = line.strip_prefix("@@ -") {
             let mut sides = rest.split(' ');
             let old = sides.next().and_then(hunk_side);
-            let new = sides.next().and_then(|s| s.strip_prefix('+')).and_then(hunk_side);
+            let new = sides
+                .next()
+                .and_then(|s| s.strip_prefix('+'))
+                .and_then(hunk_side);
             if let (Some((os, ol)), Some((ns, nl))) = (old, new) {
-                f.hunks.push(Hunk { old_start: os, old_len: ol, new_start: ns, new_len: nl });
+                f.hunks.push(Hunk {
+                    old_start: os,
+                    old_len: ol,
+                    new_start: ns,
+                    new_len: nl,
+                });
                 owed = (ol, nl);
             }
         } else if let Some(rest) = line.strip_prefix("--- ") {
@@ -280,7 +332,10 @@ fn difference(a: &[Range], b: &[Range]) -> Vec<Range> {
 /// Map a post-image range set onto the parent (`range_set_map_across_diff`).
 /// Returns the parent ranges and the hunks that touched the set.
 fn map_across<'a>(rs: &[Range], hunks: &'a [Hunk]) -> (Vec<Range>, Vec<&'a Hunk>) {
-    let touched: Vec<&Hunk> = hunks.iter().filter(|h| rs.iter().any(|r| overlaps((h.new_start, h.new_end()), *r))).collect();
+    let touched: Vec<&Hunk> = hunks
+        .iter()
+        .filter(|h| rs.iter().any(|r| overlaps((h.new_start, h.new_end()), *r)))
+        .collect();
     let targets: Vec<Range> = touched.iter().map(|h| (h.new_start, h.new_end())).collect();
     let rest = difference(rs, &targets);
     let mut shifted = Vec::with_capacity(rest.len() + touched.len());
@@ -291,9 +346,16 @@ fn map_across<'a>(rs: &[Range], hunks: &'a [Hunk]) -> (Vec<Range>, Vec<&'a Hunk>
             offset += hunks[j].old_len as i64 - hunks[j].new_len as i64;
             j += 1;
         }
-        shifted.push(((r.0 as i64 + offset) as usize, (r.1 as i64 + offset) as usize));
+        shifted.push((
+            (r.0 as i64 + offset) as usize,
+            (r.1 as i64 + offset) as usize,
+        ));
     }
-    shifted.extend(touched.iter().map(|h| (h.old_start, h.old_start + h.old_len)));
+    shifted.extend(
+        touched
+            .iter()
+            .map(|h| (h.old_start, h.old_start + h.old_len)),
+    );
     (normalize(shifted), touched)
 }
 
@@ -312,9 +374,17 @@ pub fn funcname_range(lines: &[String], name: &str) -> Option<Range> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return None;
     }
-    let is_funcname = |line: &str| line.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$');
-    let begin = lines.iter().position(|l| l.contains(name) && is_funcname(l))?;
-    let end = (begin + 1..lines.len()).find(|&i| is_funcname(&lines[i])).unwrap_or(lines.len());
+    let is_funcname = |line: &str| {
+        line.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$')
+    };
+    let begin = lines
+        .iter()
+        .position(|l| l.contains(name) && is_funcname(l))?;
+    let end = (begin + 1..lines.len())
+        .find(|&i| is_funcname(&lines[i]))
+        .unwrap_or(lines.len());
     Some((begin, end))
 }
 
@@ -325,7 +395,12 @@ pub struct Sections<'a> {
 
 impl<'a> Sections<'a> {
     fn find(&self, i: usize, path: &str) -> Option<&'a FileDiff> {
-        self.slots.get(i).copied().flatten()?.iter().find(|f| f.new_path.as_deref() == Some(path))
+        self.slots
+            .get(i)
+            .copied()
+            .flatten()?
+            .iter()
+            .find(|f| f.new_path.as_deref() == Some(path))
     }
 }
 
@@ -351,13 +426,29 @@ struct Pending {
 
 impl History {
     pub fn new(commits: Vec<PatchCommit>) -> History {
-        let index = commits.iter().enumerate().map(|(i, c)| (c.hash.clone(), i)).collect();
-        History { commits, index, nonempty: HashMap::new() }
+        let index = commits
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.hash.clone(), i))
+            .collect();
+        History {
+            commits,
+            index,
+            nonempty: HashMap::new(),
+        }
     }
 
     /// Merges with fewer printed sections than parents (some parent diffs were empty).
     pub fn ambiguous_merges(&self) -> Vec<String> {
-        self.commits.iter().filter(|c| c.parents.len() > 1 && !c.sections.iter().all(|s| s.is_empty()) && c.sections.len() < c.parents.len()).map(|c| c.hash.clone()).collect()
+        self.commits
+            .iter()
+            .filter(|c| {
+                c.parents.len() > 1
+                    && !c.sections.iter().all(|s| s.is_empty())
+                    && c.sections.len() < c.parents.len()
+            })
+            .map(|c| c.hash.clone())
+            .collect()
     }
 
     /// Feed the `first_parent_args` output. Two-parent merges become unambiguous.
@@ -378,12 +469,18 @@ impl History {
         }
         done.extend(current);
         for (hash, first_nonempty) in done {
-            let Some(&i) = self.index.get(&hash) else { continue };
+            let Some(&i) = self.index.get(&hash) else {
+                continue;
+            };
             let c = &self.commits[i];
             if c.parents.len() != 2 {
                 continue;
             }
-            let flags = if c.sections.len() == 1 { vec![first_nonempty, !first_nonempty] } else { vec![true, true] };
+            let flags = if c.sections.len() == 1 {
+                vec![first_nonempty, !first_nonempty]
+            } else {
+                vec![true, true]
+            };
             self.nonempty.insert(hash, flags);
         }
     }
@@ -391,17 +488,34 @@ impl History {
     /// Sections per parent, or `None` when they cannot be matched to parents.
     fn sections<'a>(&'a self, c: &'a PatchCommit) -> Option<Sections<'a>> {
         if c.parents.len() <= 1 {
-            return Some(Sections { slots: vec![Some(c.sections.first().map(|s| s.as_slice()).unwrap_or(&[]))] });
+            return Some(Sections {
+                slots: vec![Some(
+                    c.sections.first().map(|s| s.as_slice()).unwrap_or(&[]),
+                )],
+            });
         }
         if c.sections.iter().all(|s| s.is_empty()) {
-            return Some(Sections { slots: vec![None; c.parents.len()] });
+            return Some(Sections {
+                slots: vec![None; c.parents.len()],
+            });
         }
         if c.sections.len() == c.parents.len() {
-            return Some(Sections { slots: c.sections.iter().map(|s| Some(s.as_slice())).collect() });
+            return Some(Sections {
+                slots: c.sections.iter().map(|s| Some(s.as_slice())).collect(),
+            });
         }
         let flags = self.nonempty.get(&c.hash)?;
         let mut printed = c.sections.iter();
-        let slots = flags.iter().map(|&nonempty| if nonempty { printed.next().map(|s| s.as_slice()) } else { None }).collect();
+        let slots = flags
+            .iter()
+            .map(|&nonempty| {
+                if nonempty {
+                    printed.next().map(|s| s.as_slice())
+                } else {
+                    None
+                }
+            })
+            .collect();
         Some(Sections { slots })
     }
 
@@ -413,17 +527,26 @@ impl History {
             return Some(out);
         }
         let mut pending: BTreeMap<usize, Pending> = BTreeMap::new();
-        pending.insert(0, Pending { path: path.to_string(), sets: ranges.iter().map(|r| normalize(vec![*r])).collect() });
+        pending.insert(
+            0,
+            Pending {
+                path: path.to_string(),
+                sets: ranges.iter().map(|r| normalize(vec![*r])).collect(),
+            },
+        );
         while let Some((ci, p)) = pending.pop_first() {
             let c = &self.commits[ci];
             let sections = self.sections(c)?;
             let nparents = c.parents.len();
             let slots = nparents.max(1);
-            let diffs: Vec<Option<&FileDiff>> = (0..slots).map(|i| sections.find(i, &p.path)).collect();
+            let diffs: Vec<Option<&FileDiff>> =
+                (0..slots).map(|i| sections.find(i, &p.path)).collect();
             if diffs.iter().flatten().any(|d| d.binary) {
                 return None;
             }
-            let mut give: Vec<Vec<Vec<Range>>> = (0..slots).map(|_| p.sets.iter().map(|_| Vec::new()).collect()).collect();
+            let mut give: Vec<Vec<Vec<Range>>> = (0..slots)
+                .map(|_| p.sets.iter().map(|_| Vec::new()).collect())
+                .collect();
             for (f, rs) in p.sets.iter().enumerate() {
                 if rs.is_empty() {
                     continue;
@@ -433,7 +556,14 @@ impl History {
                     .map(|d| match d {
                         Some(d) => {
                             let (cand, touched) = map_across(rs, &d.hunks);
-                            (if d.old_path.is_some() { cand } else { Vec::new() }, touched)
+                            (
+                                if d.old_path.is_some() {
+                                    cand
+                                } else {
+                                    Vec::new()
+                                },
+                                touched,
+                            )
                         }
                         None => (rs.clone(), Vec::new()),
                     })
@@ -445,7 +575,11 @@ impl History {
                         continue;
                     }
                     // Changed against every parent: shown without a diff, every parent followed.
-                    out[f].push(Shown { commit: ci, insertions: 0, deletions: 0 });
+                    out[f].push(Shown {
+                        commit: ci,
+                        insertions: 0,
+                        deletions: 0,
+                    });
                     for (i, m) in mapped.into_iter().enumerate() {
                         give[i][f] = m.0;
                     }
@@ -454,7 +588,11 @@ impl History {
                 let (cand, touched) = mapped.into_iter().next().unwrap_or_default();
                 if !touched.is_empty() {
                     let (insertions, deletions) = printed_changes(rs, &touched);
-                    out[f].push(Shown { commit: ci, insertions, deletions });
+                    out[f].push(Shown {
+                        commit: ci,
+                        insertions,
+                        deletions,
+                    });
                 }
                 give[0][f] = cand;
             }
@@ -462,7 +600,9 @@ impl History {
                 if i >= nparents || sets.iter().all(|s| s.is_empty()) {
                     continue;
                 }
-                let Some(&pi) = self.index.get(&c.parents[i]) else { continue };
+                let Some(&pi) = self.index.get(&c.parents[i]) else {
+                    continue;
+                };
                 let parent_path = match diffs[i] {
                     Some(d) => d.old_path.clone()?,
                     None => p.path.clone(),
@@ -479,7 +619,13 @@ impl History {
                         }
                     }
                     None => {
-                        pending.insert(pi, Pending { path: parent_path, sets });
+                        pending.insert(
+                            pi,
+                            Pending {
+                                path: parent_path,
+                                sets,
+                            },
+                        );
                     }
                 }
             }
@@ -496,19 +642,30 @@ impl History {
         }
         // Per pending commit: its path and (line in that commit, final line) pairs.
         let mut pending: BTreeMap<usize, (String, Vec<(usize, usize)>)> = BTreeMap::new();
-        pending.insert(0, (path.to_string(), (0..n_lines).map(|l| (l, l)).collect()));
+        pending.insert(
+            0,
+            (path.to_string(), (0..n_lines).map(|l| (l, l)).collect()),
+        );
         while let Some((ci, (cpath, mut suspects))) = pending.pop_first() {
             let c = &self.commits[ci];
             let sections = self.sections(c)?;
             let nparents = c.parents.len();
-            let diffs: Vec<Option<&FileDiff>> = (0..nparents.max(1)).map(|i| sections.find(i, &cpath)).collect();
+            let diffs: Vec<Option<&FileDiff>> = (0..nparents.max(1))
+                .map(|i| sections.find(i, &cpath))
+                .collect();
             if diffs.iter().flatten().any(|d| d.binary) {
                 return None;
             }
             #[allow(clippy::type_complexity)]
-            let pass = |pi_slot: usize, lines: Vec<(usize, usize)>, ppath: String, pending: &mut BTreeMap<usize, (String, Vec<(usize, usize)>)>| -> Option<()> {
+            let pass = |pi_slot: usize,
+                        lines: Vec<(usize, usize)>,
+                        ppath: String,
+                        pending: &mut BTreeMap<usize, (String, Vec<(usize, usize)>)>|
+             -> Option<()> {
                 let &pi = self.index.get(&c.parents[pi_slot])?;
-                let entry = pending.entry(pi).or_insert_with(|| (ppath.clone(), Vec::new()));
+                let entry = pending
+                    .entry(pi)
+                    .or_insert_with(|| (ppath.clone(), Vec::new()));
                 if entry.0 != ppath {
                     return None;
                 }
@@ -524,7 +681,9 @@ impl History {
                 }
                 for (i, d) in diffs.iter().enumerate() {
                     let Some(d) = d else { continue };
-                    let Some(ppath) = d.old_path.clone() else { continue };
+                    let Some(ppath) = d.old_path.clone() else {
+                        continue;
+                    };
                     if !self.index.contains_key(&c.parents[i]) {
                         continue;
                     }
@@ -561,7 +720,13 @@ impl History {
                     continue;
                 }
             }
-            blocks.push(BlameBlock { commit_hash: c.hash.clone(), author: c.mapped_author.clone(), author_email: c.mapped_email.clone(), line_start: line_no, line_end: line_no });
+            blocks.push(BlameBlock {
+                commit_hash: c.hash.clone(),
+                author: c.mapped_author.clone(),
+                author_email: c.mapped_email.clone(),
+                line_start: line_no,
+                line_end: line_no,
+            });
         }
         Some(blocks)
     }
@@ -621,18 +786,34 @@ mod tests {
 
     #[test]
     fn funcname_range_follows_the_default_driver() {
-        let src = lines("use x;\nfn alpha() {\n    beta();\n}\n\nfn beta() {\n}\n    fn gamma() {}\n");
+        let src =
+            lines("use x;\nfn alpha() {\n    beta();\n}\n\nfn beta() {\n}\n    fn gamma() {}\n");
         assert_eq!(funcname_range(&src, "alpha"), Some((1, 5)));
         assert_eq!(funcname_range(&src, "beta"), Some((5, 8)));
-        assert_eq!(funcname_range(&src, "gamma"), None, "indented lines are not funcname lines");
+        assert_eq!(
+            funcname_range(&src, "gamma"),
+            None,
+            "indented lines are not funcname lines"
+        );
         assert_eq!(funcname_range(&src, "a.b"), None);
     }
 
     #[test]
     fn range_sets_match_line_log() {
-        assert_eq!(normalize(vec![(5, 7), (0, 2), (2, 3), (4, 4)]), vec![(0, 3), (5, 7)]);
-        assert_eq!(normalize(difference(&[(0, 10)], &[(2, 4), (6, 6), (8, 12)])), vec![(0, 2), (4, 8)]);
-        let hunk = |os, ol, ns, nl| Hunk { old_start: os, old_len: ol, new_start: ns, new_len: nl };
+        assert_eq!(
+            normalize(vec![(5, 7), (0, 2), (2, 3), (4, 4)]),
+            vec![(0, 3), (5, 7)]
+        );
+        assert_eq!(
+            normalize(difference(&[(0, 10)], &[(2, 4), (6, 6), (8, 12)])),
+            vec![(0, 2), (4, 8)]
+        );
+        let hunk = |os, ol, ns, nl| Hunk {
+            old_start: os,
+            old_len: ol,
+            new_start: ns,
+            new_len: nl,
+        };
         // Two lines inserted above the range shift it up by two in the parent; not touched.
         let above = [hunk(1, 0, 1, 2)];
         let (parent, touched) = map_across(&[(5, 8)], &above);
@@ -655,24 +836,64 @@ mod tests {
         assert_eq!(commits.len(), 1);
         let c = &commits[0];
         assert_eq!((c.parents.len(), c.sections.len()), (2, 2));
-        assert_eq!(c.sections[0][0].hunks, vec![Hunk { old_start: 2, old_len: 1, new_start: 2, new_len: 2 }]);
-        assert_eq!((c.sections[1][0].old_path.as_deref(), c.sections[1][0].new_path.as_deref()), (Some("o.rs"), Some("n.rs")));
-        assert_eq!((c.sections[1][1].old_path.as_deref(), c.sections[1][1].new_path.as_deref()), (None, Some("\u{e9}.rs")));
+        assert_eq!(
+            c.sections[0][0].hunks,
+            vec![Hunk {
+                old_start: 2,
+                old_len: 1,
+                new_start: 2,
+                new_len: 2
+            }]
+        );
+        assert_eq!(
+            (
+                c.sections[1][0].old_path.as_deref(),
+                c.sections[1][0].new_path.as_deref()
+            ),
+            (Some("o.rs"), Some("n.rs"))
+        );
+        assert_eq!(
+            (
+                c.sections[1][1].old_path.as_deref(),
+                c.sections[1][1].new_path.as_deref()
+            ),
+            (None, Some("\u{e9}.rs"))
+        );
         assert_eq!(c.sections[1][1].hunks[0].new_start, 0);
     }
 
     #[test]
     fn printed_changes_clip_additions_but_not_deletions() {
-        let edge = Hunk { old_start: 2, old_len: 3, new_start: 2, new_len: 4 };
-        let inner = Hunk { old_start: 8, old_len: 1, new_start: 9, new_len: 0 };
+        let edge = Hunk {
+            old_start: 2,
+            old_len: 3,
+            new_start: 2,
+            new_len: 4,
+        };
+        let inner = Hunk {
+            old_start: 8,
+            old_len: 1,
+            new_start: 9,
+            new_len: 0,
+        };
         // Range 4..10 holds two of the edge hunk's four added lines; both deletions print.
         assert_eq!(printed_changes(&[(4, 10)], &[&edge, &inner]), (2, 4));
     }
 
     #[test]
     fn map_line_skips_changed_lines_and_shifts_the_rest() {
-        let ins = Hunk { old_start: 1, old_len: 0, new_start: 1, new_len: 2 };
-        let del = Hunk { old_start: 5, old_len: 3, new_start: 5, new_len: 0 };
+        let ins = Hunk {
+            old_start: 1,
+            old_len: 0,
+            new_start: 1,
+            new_len: 2,
+        };
+        let del = Hunk {
+            old_start: 5,
+            old_len: 3,
+            new_start: 5,
+            new_len: 0,
+        };
         let hunks = [ins, del];
         assert_eq!(map_line(0, &hunks), Some(0));
         assert_eq!(map_line(1, &hunks), None);

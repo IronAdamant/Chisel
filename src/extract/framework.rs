@@ -12,16 +12,32 @@ pub fn framework_for(path: &str, content: &str) -> Option<&'static str> {
     if name.ends_with("_test.go") {
         return Some("go");
     }
-    if name.ends_with(".test.js") || name.ends_with(".test.jsx") || name.ends_with(".test.ts") || name.ends_with(".test.tsx") {
+    if name.ends_with(".test.js")
+        || name.ends_with(".test.jsx")
+        || name.ends_with(".test.ts")
+        || name.ends_with(".test.tsx")
+    {
         return Some("jest");
     }
-    if name.ends_with(".spec.js") || name.ends_with(".spec.jsx") || name.ends_with(".spec.ts") || name.ends_with(".spec.tsx") {
-        return Some(if content_has_playwright(content) { "playwright" } else { "jest" });
+    if name.ends_with(".spec.js")
+        || name.ends_with(".spec.jsx")
+        || name.ends_with(".spec.ts")
+        || name.ends_with(".spec.tsx")
+    {
+        return Some(if content_has_playwright(content) {
+            "playwright"
+        } else {
+            "jest"
+        });
     }
     if name.ends_with("Test.cs") || name.ends_with("Tests.cs") {
         return Some("csharp_test");
     }
-    if name.ends_with("Test.java") || (name.starts_with("Test") && name.ends_with(".java")) || name.ends_with("Test.kt") || name.ends_with("Test.kts") {
+    if name.ends_with("Test.java")
+        || (name.starts_with("Test") && name.ends_with(".java"))
+        || name.ends_with("Test.kt")
+        || name.ends_with("Test.kts")
+    {
         return Some("junit");
     }
     if name.ends_with("Test.swift") || name.ends_with("Tests.swift") {
@@ -70,11 +86,17 @@ pub fn content_has_playwright(content: &str) -> bool {
 }
 
 pub fn content_has_rust_test(content: &str) -> bool {
-    content.contains("#[test]") || content.contains("#[tokio::test]") || content.contains("#[rstest]") || content.contains("#[cfg(test)]")
+    content.contains("#[test]")
+        || content.contains("#[tokio::test]")
+        || content.contains("#[rstest]")
+        || content.contains("#[cfg(test)]")
 }
 
 pub fn content_has_cpp_test(content: &str) -> bool {
-    content.contains("TEST(") || content.contains("TEST_F(") || content.contains("TEST_CASE(") || content.contains("BOOST_AUTO_TEST_CASE(")
+    content.contains("TEST(")
+        || content.contains("TEST_F(")
+        || content.contains("TEST_CASE(")
+        || content.contains("BOOST_AUTO_TEST_CASE(")
 }
 
 /// `TEST(Suite, Name)` and the Catch2 / Boost forms become one test unit name.
@@ -111,8 +133,16 @@ fn macro_rest<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn ident_arg(rest: &str) -> Option<String> {
-    let name: String = rest.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-    if name.is_empty() { None } else { Some(name) }
+    let name: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 fn quoted_or_ident(rest: &str) -> Option<String> {
@@ -122,7 +152,11 @@ fn quoted_or_ident(rest: &str) -> Option<String> {
         let body = &t[q.len_utf8()..];
         let end = body.find(q)?;
         let name = body[..end].trim();
-        if name.is_empty() { None } else { Some(name.to_string()) }
+        if name.is_empty() {
+            None
+        } else {
+            Some(name.to_string())
+        }
     } else {
         ident_arg(t)
     }
@@ -214,8 +248,15 @@ fn swift_annotated(content: &str) -> BTreeSet<String> {
 fn swift_func_from(line: &str) -> Option<String> {
     let idx = line.find("func ")?;
     let rest = line[idx + 5..].trim_start();
-    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-    if name.is_empty() { None } else { Some(name) }
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 fn rust_annotated(content: &str) -> BTreeSet<String> {
@@ -223,11 +264,19 @@ fn rust_annotated(content: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
-        if t.starts_with("#[test]") || t.starts_with("#[tokio::test]") || t.starts_with("#[rstest]") || t.starts_with("#[test_case") {
+        if t.starts_with("#[test]")
+            || t.starts_with("#[tokio::test]")
+            || t.starts_with("#[rstest]")
+            || t.starts_with("#[test_case")
+        {
             for next in lines.iter().skip(i).take(6) {
                 let n = next.trim().trim_start_matches("async ").trim_start();
                 if let Some(rest) = n.strip_prefix("fn ") {
-                    let name: String = rest.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                    let name: String = rest
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
                     if !name.is_empty() {
                         names.insert(name);
                     }
@@ -274,7 +323,9 @@ fn signature_name(line: &str) -> Option<String> {
     while parts.len() > 1 && is_sig_modifier(parts[0]) {
         parts.remove(0);
     }
-    let name = parts.last()?.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let name = parts
+        .last()?
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     if name.is_empty() || is_sig_modifier(name) {
         None
     } else {
@@ -285,7 +336,20 @@ fn signature_name(line: &str) -> Option<String> {
 fn is_sig_modifier(w: &str) -> bool {
     matches!(
         w,
-        "public" | "private" | "protected" | "internal" | "static" | "final" | "abstract"
-            | "async" | "override" | "virtual" | "open" | "func" | "fun" | "fn" | "void"
+        "public"
+            | "private"
+            | "protected"
+            | "internal"
+            | "static"
+            | "final"
+            | "abstract"
+            | "async"
+            | "override"
+            | "virtual"
+            | "open"
+            | "func"
+            | "fun"
+            | "fn"
+            | "void"
     )
 }

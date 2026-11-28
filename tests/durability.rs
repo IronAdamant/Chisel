@@ -35,10 +35,19 @@ fn child_dir() -> Option<PathBuf> {
 fn helper_pause_before_rename() {
     let Some(dir) = child_dir() else { return };
     let mut store = chisel::store::Store::open(&dir).unwrap();
-    let current = store.doc.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let current = store
+        .doc
+        .get("token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let next = format!("{current}-pending");
-    store.doc.insert("token", chisel::json::Value::String(next.clone()));
-    store.doc.insert("token_copy", chisel::json::Value::String(next));
+    store
+        .doc
+        .insert("token", chisel::json::Value::String(next.clone()));
+    store
+        .doc
+        .insert("token_copy", chisel::json::Value::String(next));
     let _guard = store.hold_exclusive_after_temp().unwrap();
     println!("READY");
     let _ = std::io::stdout().flush();
@@ -52,8 +61,16 @@ fn helper_read_loop() {
     let start = std::time::Instant::now();
     while start.elapsed() < std::time::Duration::from_millis(800) {
         let store = chisel::store::Store::open(&dir).unwrap();
-        let token = store.doc.get("token").and_then(|v| v.as_str()).unwrap_or("");
-        let copy = store.doc.get("token_copy").and_then(|v| v.as_str()).unwrap_or("");
+        let token = store
+            .doc
+            .get("token")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let copy = store
+            .doc
+            .get("token_copy")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if token != copy {
             println!("TORN {token} {copy}");
             let _ = std::io::stdout().flush();
@@ -68,7 +85,10 @@ fn helper_read_loop() {
 fn scratch() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("chisel-dur-{t}-{n}"));
     fs::create_dir_all(&p).unwrap();
     p
@@ -78,8 +98,12 @@ fn scratch() -> PathBuf {
 fn kill_before_rename_keeps_previous_snapshot() {
     let dir = scratch();
     let mut store = chisel::store::Store::open(&dir).unwrap();
-    store.doc.insert("token", chisel::json::Value::String("first".into()));
-    store.doc.insert("token_copy", chisel::json::Value::String("first".into()));
+    store
+        .doc
+        .insert("token", chisel::json::Value::String("first".into()));
+    store
+        .doc
+        .insert("token_copy", chisel::json::Value::String("first".into()));
     store.save().unwrap();
 
     let mut child = spawn_helper("helper_pause_before_rename", &dir, Stdio::null());
@@ -96,28 +120,45 @@ fn kill_before_rename_keeps_previous_snapshot() {
             break;
         }
     }
-    assert!(dir.join("store.tmp").exists(), "temp snapshot missing before kill: {out}");
+    assert!(
+        dir.join("store.tmp").exists(),
+        "temp snapshot missing before kill: {out}"
+    );
     let _ = child.kill();
     let _ = child.wait();
     let loaded = chisel::store::Store::open(&dir).unwrap();
-    assert_eq!(loaded.doc.get("token").and_then(|v| v.as_str()), Some("first"));
-    assert!(!loaded.snapshot_path().to_string_lossy().contains("chisel.db"));
+    assert_eq!(
+        loaded.doc.get("token").and_then(|v| v.as_str()),
+        Some("first")
+    );
+    assert!(!loaded
+        .snapshot_path()
+        .to_string_lossy()
+        .contains("chisel.db"));
 }
 
 #[test]
 fn shared_reader_never_sees_a_torn_snapshot() {
     let dir = scratch();
     let mut store = chisel::store::Store::open(&dir).unwrap();
-    store.doc.insert("token", chisel::json::Value::String("0".into()));
-    store.doc.insert("token_copy", chisel::json::Value::String("0".into()));
+    store
+        .doc
+        .insert("token", chisel::json::Value::String("0".into()));
+    store
+        .doc
+        .insert("token_copy", chisel::json::Value::String("0".into()));
     store.save().unwrap();
 
     let mut reader = spawn_helper("helper_read_loop", &dir, Stdio::piped());
     std::thread::sleep(std::time::Duration::from_millis(30));
     for i in 1..=30 {
         let token = i.to_string();
-        store.doc.insert("token", chisel::json::Value::String(token.clone()));
-        store.doc.insert("token_copy", chisel::json::Value::String(token));
+        store
+            .doc
+            .insert("token", chisel::json::Value::String(token.clone()));
+        store
+            .doc
+            .insert("token_copy", chisel::json::Value::String(token));
         store.save().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
@@ -130,7 +171,10 @@ fn shared_reader_never_sees_a_torn_snapshot() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!text.contains("TORN"), "{text}");
-    assert!(text.contains("OK"), "reader produced no consistent samples: {text:?}");
+    assert!(
+        text.contains("OK"),
+        "reader produced no consistent samples: {text:?}"
+    );
 }
 
 #[test]
@@ -138,13 +182,20 @@ fn two_writers_do_not_silently_overwrite() {
     let dir = scratch();
     let mut first = chisel::store::Store::open(&dir).unwrap();
     let mut second = chisel::store::Store::open(&dir).unwrap();
-    first.doc.insert("token", chisel::json::Value::String("winner".into()));
+    first
+        .doc
+        .insert("token", chisel::json::Value::String("winner".into()));
     first.save().unwrap();
-    second.doc.insert("token", chisel::json::Value::String("loser".into()));
+    second
+        .doc
+        .insert("token", chisel::json::Value::String("loser".into()));
     let err = second.save().unwrap_err();
     assert!(err.to_string().contains("stale"), "{err}");
     let loaded = chisel::store::Store::open(&dir).unwrap();
-    assert_eq!(loaded.doc.get("token").and_then(|v| v.as_str()), Some("winner"));
+    assert_eq!(
+        loaded.doc.get("token").and_then(|v| v.as_str()),
+        Some("winner")
+    );
     assert!(!dir.join("store.tmp").exists());
 }
 
@@ -154,7 +205,11 @@ fn lock_paths(snapshot: &str) -> Vec<String> {
         .and_then(|v| v.as_array())
         .unwrap_or(&[])
         .iter()
-        .filter_map(|row| row.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .filter_map(|row| {
+            row.get("file_path")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
         .collect()
 }
 
@@ -175,20 +230,39 @@ fn optimize_storage_drops_expired_locks_from_the_snapshot() {
             .env("CHISEL_NOW", clock)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{args:?} stderr {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{args:?} stderr {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let now = "1700000000";
-    run(&["acquire-lock", "src/live.py", "live", "--ttl", "1000"], now);
+    run(
+        &["acquire-lock", "src/live.py", "live", "--ttl", "1000"],
+        now,
+    );
     run(&["acquire-lock", "src/old.py", "old", "--ttl", "10"], now);
     let before = fs::read_to_string(storage.join("store")).unwrap();
     let mut before_paths = lock_paths(&before);
     before_paths.sort();
-    assert_eq!(before_paths, vec!["src/live.py".to_string(), "src/old.py".to_string()], "{before}");
+    assert_eq!(
+        before_paths,
+        vec!["src/live.py".to_string(), "src/old.py".to_string()],
+        "{before}"
+    );
     let optimized = run(&["optimize-storage"], "1700000020");
     let body = chisel::json::parse(optimized.trim()).unwrap();
-    assert_eq!(body.get("optimized").and_then(|v| v.as_bool()), Some(true), "{optimized}");
+    assert_eq!(
+        body.get("optimized").and_then(|v| v.as_bool()),
+        Some(true),
+        "{optimized}"
+    );
     let after = fs::read_to_string(storage.join("store")).unwrap();
-    assert_eq!(lock_paths(&after), vec!["src/live.py".to_string()], "{after}");
+    assert_eq!(
+        lock_paths(&after),
+        vec!["src/live.py".to_string()],
+        "{after}"
+    );
     assert!(!after.contains("src/old.py"), "{after}");
 }

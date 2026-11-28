@@ -23,7 +23,11 @@ impl SharedStr {
     }
 
     fn slice(buf: &Arc<str>, start: usize, end: usize) -> Self {
-        Self { buf: Arc::clone(buf), start: start as u32, end: end as u32 }
+        Self {
+            buf: Arc::clone(buf),
+            start: start as u32,
+            end: end as u32,
+        }
     }
 
     pub fn as_str(&self) -> &str {
@@ -100,7 +104,9 @@ impl PartialEq for Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Shared(a), Value::Shared(b)) => a == b,
-            (Value::String(a), Value::Shared(b)) | (Value::Shared(b), Value::String(a)) => a == b.as_str(),
+            (Value::String(a), Value::Shared(b)) | (Value::Shared(b), Value::String(a)) => {
+                a == b.as_str()
+            }
             (Value::Array(a), Value::Array(b)) => a == b,
             (Value::Object(a), Value::Object(b)) => {
                 let ma = BTreeMap::from_iter(a.iter().map(|(k, v)| (k.as_str(), v)));
@@ -148,12 +154,20 @@ impl Value {
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.as_object()?.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.as_object()?
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
         let pairs = self.as_object_mut()?;
-        pairs.iter_mut().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+        pairs
+            .iter_mut()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
 
     pub fn insert(&mut self, key: &str, value: Value) {
@@ -204,7 +218,9 @@ impl Value {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Value::Int(i) => Some(*i),
-            Value::Float(f) if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 => {
+            Value::Float(f)
+                if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 =>
+            {
                 Some(*f as i64)
             }
             _ => None,
@@ -217,7 +233,13 @@ pub const MAX_INPUT: usize = 1 << 30;
 
 pub fn parse(input: &str) -> Result<Value, Error> {
     if input.len() > MAX_INPUT {
-        return Err(Error { message: format!("json is {} MiB, over the {} MiB limit", input.len() >> 20, MAX_INPUT >> 20) });
+        return Err(Error {
+            message: format!(
+                "json is {} MiB, over the {} MiB limit",
+                input.len() >> 20,
+                MAX_INPUT >> 20
+            ),
+        });
     }
     let mut p = Parser {
         buf: Arc::from(input),
@@ -226,12 +248,16 @@ pub fn parse(input: &str) -> Result<Value, Error> {
     };
     p.skip_ws();
     if p.eof() {
-        return Err(Error { message: "empty json".into() });
+        return Err(Error {
+            message: "empty json".into(),
+        });
     }
     let v = p.parse_value()?;
     p.skip_ws();
     if !p.eof() {
-        return Err(Error { message: "trailing data".into() });
+        return Err(Error {
+            message: "trailing data".into(),
+        });
     }
     Ok(v)
 }
@@ -264,7 +290,9 @@ impl Parser {
     }
 
     fn err(&self, message: &str) -> Error {
-        Error { message: message.into() }
+        Error {
+            message: message.into(),
+        }
     }
 
     fn enter(&mut self) -> Result<(), Error> {
@@ -358,7 +386,11 @@ impl Parser {
                 return Err(self.err("expected colon"));
             }
             let value = self.parse_value()?;
-            if let Some(slot) = pairs.iter_mut().rev().find(|(k, _)| k.as_str() == key.as_str()) {
+            if let Some(slot) = pairs
+                .iter_mut()
+                .rev()
+                .find(|(k, _)| k.as_str() == key.as_str())
+            {
                 slot.1 = value;
             } else {
                 pairs.push((key, value));
@@ -431,11 +463,15 @@ impl Parser {
                         b'u' => {
                             let mut hex = [0u8; 4];
                             for slot in &mut hex {
-                                *slot = self.bump().ok_or_else(|| self.err("bad unicode escape"))?;
+                                *slot =
+                                    self.bump().ok_or_else(|| self.err("bad unicode escape"))?;
                             }
-                            let s = std::str::from_utf8(&hex).map_err(|_| self.err("bad unicode escape"))?;
-                            let cp = u32::from_str_radix(s, 16).map_err(|_| self.err("bad unicode escape"))?;
-                            let ch = char::from_u32(cp).ok_or_else(|| self.err("bad unicode scalar"))?;
+                            let s = std::str::from_utf8(&hex)
+                                .map_err(|_| self.err("bad unicode escape"))?;
+                            let cp = u32::from_str_radix(s, 16)
+                                .map_err(|_| self.err("bad unicode escape"))?;
+                            let ch =
+                                char::from_u32(cp).ok_or_else(|| self.err("bad unicode scalar"))?;
                             out.push(ch);
                         }
                         _ => return Err(self.err("bad escape")),
@@ -543,7 +579,9 @@ fn write_value(out: &mut String, value: &Value, indent: usize, pretty: bool) -> 
         Value::Int(i) => out.push_str(&i.to_string()),
         Value::Float(f) => {
             if !f.is_finite() {
-                return Err(Error { message: "refusing to emit NaN or Infinity".into() });
+                return Err(Error {
+                    message: "refusing to emit NaN or Infinity".into(),
+                });
             }
             out.push_str(&format_float(*f));
         }
@@ -684,7 +722,13 @@ mod tests {
     fn roundtrip_and_duplicate_keys() {
         let v = parse(r#"{"a":1,"b":[true,null,"x\"y"],"a":2,"u":"héllo\n"}"#).unwrap();
         assert_eq!(v.get("a").and_then(|x| x.as_i64()), Some(2));
-        assert_eq!(v.get("b").and_then(|x| x.as_array()).and_then(|a| a.get(2)).and_then(|x| x.as_str()), Some("x\"y"));
+        assert_eq!(
+            v.get("b")
+                .and_then(|x| x.as_array())
+                .and_then(|a| a.get(2))
+                .and_then(|x| x.as_str()),
+            Some("x\"y")
+        );
         assert_eq!(v.get("u").and_then(|x| x.as_str()), Some("héllo\n"));
         let s = to_string(&v).unwrap();
         let again = parse(&s).unwrap();

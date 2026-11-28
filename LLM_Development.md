@@ -4,6 +4,16 @@ Chronological record of development activity on the Chisel project.
 
 ---
 
+## 2026-11-29 -- 0.26.0: first use analyses, jobs report once, hints follow the switches, results become evidence and issues
+- From a Mem-Harness field report on a large Rust workspace: the snapshot (moved by `CHISEL_STORAGE_DIR`) started empty and every tool answered as if there were no tests; `analyze` hinted at the switched-off `start_job`.
+- `Engine::dispatch` runs `first_use` for `FIRST_USE_TOOLS`: a never-analysed project (no code units, no `analyzer_version`) is analysed first (CLI inline; MCP as a job waited up to 90 s, else `building` with the job). `mcp.rs` marks error and not-ready replies `isError`.
+- Jobs: `run_bounded` waits until done by default (`waitSeconds` per call; `CHISEL_MCP_WAIT_SECS` caps); `job_status_value` always gives `status` + `summary`, `not_found` for an unknown id; `job_time_limit` (`CHISEL_JOB_TIME_LIMIT_SECS`). Progress stays in memory instead of a snapshot save per file.
+- Hints: `job_status`/`cancel_job` in core; `mcp::visible_steps` drops hidden tools and prefixes names; `mcp::name_tools` prefixes underscore tool names in reply sentences; `tests/round3.rs` walks them with every optional group off.
+- `src/ready.rs` and `counts.json` (written by `Store::edit_and_save`). `schemas::READ_ONLY` annotations.
+- `record_result`: tree on every row, `evidence`, `worktree_root`; `note_issue` runs `capture` for the one result (an `Outcome.id` skips name resolution). Issues keep `last_tree`; a pass on it closes as `flaky`.
+- `selection::results_on_tree` adds `tested_on_tree` / `not_run_on_tree` to `diff_impact`. `coupling` `branches`: files two or more live branches change.
+- Specula analyse (847 code files, 3,681 test units, 36,385 edges): 25 s.
+
 ## 2026-11-26 -- 0.25.0 (untagged): passes record their tree; new cargo tests keep their analyze id
 
 - From a cost experiment (walkdir, agents writing Adsertio claims at `chisel:.chisel/store#test:<id>`): every claim went stale after the commit that followed a dirty test run, and a test added since `analyze` was recorded as `tests:recursive:<name>`. Both cost an extra test run per task.

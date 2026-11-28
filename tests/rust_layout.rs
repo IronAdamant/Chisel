@@ -9,14 +9,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn scratch(name: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("chisel-rust-{name}-{t}-{n}"));
     fs::create_dir_all(&p).unwrap();
     p
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git").args(args).current_dir(dir).status().unwrap();
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
     assert!(status.success(), "git {args:?}");
 }
 
@@ -59,7 +66,11 @@ fn names_in(doc: &chisel::json::Value, key: &str) -> Vec<String> {
         .and_then(|v| v.as_array())
         .unwrap_or(&[])
         .iter()
-        .filter_map(|row| row.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .filter_map(|row| {
+            row.get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
         .collect()
 }
 
@@ -68,7 +79,11 @@ fn paths_in(doc: &chisel::json::Value, key: &str) -> Vec<String> {
         .and_then(|v| v.as_array())
         .unwrap_or(&[])
         .iter()
-        .filter_map(|row| row.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .filter_map(|row| {
+            row.get("file_path")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
         .collect()
 }
 
@@ -83,27 +98,60 @@ fn cargo_layout_links_tests_and_skips_them_as_code() {
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     let summary = engine.analyze().unwrap();
     let summary_text = chisel::json::to_string(&summary).unwrap();
-    assert!(summary_text.contains("\"test_files_found\":2") || summary_text.contains("\"test_files_found\": 2"), "{summary_text}");
+    assert!(
+        summary_text.contains("\"test_files_found\":2")
+            || summary_text.contains("\"test_files_found\": 2"),
+        "{summary_text}"
+    );
     let snap = chisel::json::parse(&fs::read_to_string(store.join("store")).unwrap()).unwrap();
     let test_names = names_in(&snap, "test_units");
-    assert!(test_names.iter().any(|n| n == "checks_add_values"), "{test_names:?}");
-    assert!(test_names.iter().any(|n| n == "checks_add_values_from_crate_tests"), "{test_names:?}");
-    assert!(test_names.iter().any(|n| n == "checks_add_values_async"), "{test_names:?}");
-    assert!(test_names.iter().any(|n| n == "checks_add_values_cases"), "{test_names:?}");
-    assert!(!test_names.iter().any(|n| n == "helper_not_a_test"), "{test_names:?}");
-    assert!(!test_names.iter().any(|n| n == "add_values"), "{test_names:?}");
+    assert!(
+        test_names.iter().any(|n| n == "checks_add_values"),
+        "{test_names:?}"
+    );
+    assert!(
+        test_names
+            .iter()
+            .any(|n| n == "checks_add_values_from_crate_tests"),
+        "{test_names:?}"
+    );
+    assert!(
+        test_names.iter().any(|n| n == "checks_add_values_async"),
+        "{test_names:?}"
+    );
+    assert!(
+        test_names.iter().any(|n| n == "checks_add_values_cases"),
+        "{test_names:?}"
+    );
+    assert!(
+        !test_names.iter().any(|n| n == "helper_not_a_test"),
+        "{test_names:?}"
+    );
+    assert!(
+        !test_names.iter().any(|n| n == "add_values"),
+        "{test_names:?}"
+    );
 
     let suggested = engine.suggest_tests("src/a.rs").unwrap();
     let suggested_text = chisel::json::to_string(&suggested).unwrap();
     assert!(suggested_text.contains("tests/a.rs"), "{suggested_text}");
-    assert!(suggested_text.contains("checks_add_values"), "{suggested_text}");
+    assert!(
+        suggested_text.contains("checks_add_values"),
+        "{suggested_text}"
+    );
     let inline = suggested
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row.get("test_id").and_then(|v| v.as_str()) == Some("src/a.rs:checks_add_values"))
+        .find(|row| {
+            row.get("test_id").and_then(|v| v.as_str()) == Some("src/a.rs:checks_add_values")
+        })
         .unwrap_or_else(|| panic!("inline #[test] in src/a.rs not suggested: {suggested_text}"));
-    assert_ne!(inline.get("source").and_then(|v| v.as_str()), Some("fallback"), "{suggested_text}");
+    assert_ne!(
+        inline.get("source").and_then(|v| v.as_str()),
+        Some("fallback"),
+        "{suggested_text}"
+    );
     // Edges are a compact table on disk; the store expands them.
     let loaded = chisel::store::Store::open(&store).unwrap();
     let edges = loaded.rows("test_edges");
@@ -112,7 +160,11 @@ fn cargo_layout_links_tests_and_skips_them_as_code() {
         .filter(|e| e.get("test_id").and_then(|v| v.as_str()) == Some("src/a.rs:checks_add_values"))
         .filter_map(|e| e.get("code_id").and_then(|v| v.as_str()))
         .collect();
-    assert_eq!(inline_targets, vec!["src/a.rs:add_values:function"], "{inline_targets:?}");
+    assert_eq!(
+        inline_targets,
+        vec!["src/a.rs:add_values:function"],
+        "{inline_targets:?}"
+    );
 
     fs::write(
         dir.join("src/a.rs"),
@@ -123,19 +175,37 @@ fn cargo_layout_links_tests_and_skips_them_as_code() {
     let impact_text = chisel::json::to_string(&impact).unwrap();
     assert!(impact_text.contains("tests/a.rs"), "{impact_text}");
 
-    let gaps = engine.dispatch("test_gaps", &chisel::json::Value::object(vec![])).unwrap();
+    let gaps = engine
+        .dispatch("test_gaps", &chisel::json::Value::object(vec![]))
+        .unwrap();
     let gap_list = gaps.as_array().unwrap_or(&[]);
-    assert!(gap_list.iter().all(|row| {
-        let path = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-        let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        !path.starts_with("tests/") && name != "checks_add_values" && name != "helper_not_a_test"
-    }), "{gap_list:?}");
-    assert!(gap_list.iter().any(|row| row.get("name").and_then(|v| v.as_str()) == Some("unused_root")), "{gap_list:?}");
+    assert!(
+        gap_list.iter().all(|row| {
+            let path = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            !path.starts_with("tests/")
+                && name != "checks_add_values"
+                && name != "helper_not_a_test"
+        }),
+        "{gap_list:?}"
+    );
+    assert!(
+        gap_list
+            .iter()
+            .any(|row| row.get("name").and_then(|v| v.as_str()) == Some("unused_root")),
+        "{gap_list:?}"
+    );
 
     let risk = engine.risk_map().unwrap();
     let risk_paths = paths_in(&risk, "files");
-    assert!(risk_paths.iter().all(|path| !path.starts_with("tests/")), "{risk_paths:?}");
-    assert!(risk_paths.iter().any(|path| path == "src/a.rs"), "{risk_paths:?}");
+    assert!(
+        risk_paths.iter().all(|path| !path.starts_with("tests/")),
+        "{risk_paths:?}"
+    );
+    assert!(
+        risk_paths.iter().any(|path| path == "src/a.rs"),
+        "{risk_paths:?}"
+    );
 }
 
 #[test]
@@ -148,7 +218,10 @@ fn empty_project_hint_names_the_rust_tests_directory() {
     let summary = chisel::json::to_string(&engine.analyze().unwrap()).unwrap();
     assert!(summary.contains("tests/*.rs"), "{summary}");
     assert!(summary.contains("#[test]"), "{summary}");
-    assert!(summary.contains("test_*.py") && summary.contains("*.spec.ts"), "{summary}");
+    assert!(
+        summary.contains("test_*.py") && summary.contains("*.spec.ts"),
+        "{summary}"
+    );
 }
 
 fn mcp_binary() -> PathBuf {
@@ -166,14 +239,25 @@ fn version_flag_prints_the_package_version() {
     let bins = [PathBuf::from(env!("CARGO_BIN_EXE_chisel")), mcp_binary()];
     for bin in &bins {
         let out = Command::new(bin).arg("--version").output().unwrap();
-        assert!(out.status.success(), "{} {}", bin.display(), String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{} {}",
+            bin.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains(version), "{}: {text}", bin.display());
     }
-    let unknown = Command::new(env!("CARGO_BIN_EXE_chisel")).arg("--not-a-real-flag").output().unwrap();
+    let unknown = Command::new(env!("CARGO_BIN_EXE_chisel"))
+        .arg("--not-a-real-flag")
+        .output()
+        .unwrap();
     assert!(!unknown.status.success());
     let err = String::from_utf8_lossy(&unknown.stderr);
-    assert!(err.contains("unknown flag --not-a-real-flag") && err.contains("--help` lists the flags"), "{err}");
+    assert!(
+        err.contains("unknown flag --not-a-real-flag") && err.contains("--help` lists the flags"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -184,19 +268,30 @@ fn this_repo_suggests_a_rust_test_for_analyze() {
     engine.analyze().unwrap();
     let suggested = engine.suggest_tests("src/engine/analyze.rs").unwrap();
     let rows = suggested.as_array().expect("suggest-tests list");
-    assert!(rows.iter().any(|row| {
-        let path = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-        let rest = path.strip_prefix("tests/").unwrap_or("");
-        rest.ends_with(".rs") && !rest.contains('/')
-    }), "{suggested:?}");
+    assert!(
+        rows.iter().any(|row| {
+            let path = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+            let rest = path.strip_prefix("tests/").unwrap_or("");
+            rest.ends_with(".rs") && !rest.contains('/')
+        }),
+        "{suggested:?}"
+    );
     let risk = engine.risk_map().unwrap();
     for path in paths_in(&risk, "files") {
-        assert!(!path.starts_with("tests/"), "risk-map listed a test path as code: {path}");
+        assert!(
+            !path.starts_with("tests/"),
+            "risk-map listed a test path as code: {path}"
+        );
     }
-    let gaps = engine.dispatch("test_gaps", &chisel::json::Value::object(vec![])).unwrap();
+    let gaps = engine
+        .dispatch("test_gaps", &chisel::json::Value::object(vec![]))
+        .unwrap();
     for row in gaps.as_array().unwrap_or(&[]) {
         let path = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-        assert!(!path.starts_with("tests/"), "test-gaps listed a test path as code: {path}");
+        assert!(
+            !path.starts_with("tests/"),
+            "test-gaps listed a test path as code: {path}"
+        );
     }
 }
 
@@ -241,5 +336,12 @@ fn ambiguous_rust_calls_link_only_where_the_call_points() {
     // A::new -> a.rs only (not b.rs); Vec::new -> nothing; `a.len()` has five definitions but
     // `a` is bound by `let a = A::new()` -> a.rs; `v.len()` is Vec's -> nothing; yaw is imported
     // from geom -> geom.rs, not other.rs.
-    assert_eq!(targets, vec!["src/a.rs:len:function", "src/a.rs:new:function", "src/geom.rs:yaw:function"]);
+    assert_eq!(
+        targets,
+        vec![
+            "src/a.rs:len:function",
+            "src/a.rs:new:function",
+            "src/geom.rs:yaw:function"
+        ]
+    );
 }

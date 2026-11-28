@@ -73,8 +73,15 @@ fn strip_comment(line: &str) -> &str {
 fn dep_fields(text: &str) -> (Option<String>, bool) {
     let mut path = None;
     let mut ws = false;
-    for part in text.trim().trim_start_matches('{').trim_end_matches('}').split(',') {
-        let Some((k, v)) = part.split_once('=') else { continue };
+    for part in text
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .split(',')
+    {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
         match k.trim() {
             "path" => path = Some(v.trim().trim_matches(|c| c == '"' || c == '\'').to_string()),
             "workspace" => ws = v.trim() == "true",
@@ -95,7 +102,14 @@ enum Kind {
 fn section_kind(header: &str) -> (Kind, Option<String>) {
     let h = header.trim();
     let (table, name) = match h.rsplit_once('.') {
-        Some((t, n)) if !matches!(n, "dependencies" | "dev-dependencies" | "build-dependencies") => (t, Some(n.trim_matches('"').to_string())),
+        Some((t, n))
+            if !matches!(
+                n,
+                "dependencies" | "dev-dependencies" | "build-dependencies"
+            ) =>
+        {
+            (t, Some(n.trim_matches('"').to_string()))
+        }
         _ => (h, None),
     };
     let last = table.rsplit('.').next().unwrap_or(table);
@@ -103,7 +117,9 @@ fn section_kind(header: &str) -> (Kind, Option<String>) {
         Kind::Workspace
     } else if last == "dependencies" && (table == "dependencies" || table.starts_with("target.")) {
         Kind::Normal
-    } else if last == "dev-dependencies" && (table == "dev-dependencies" || table.starts_with("target.")) {
+    } else if last == "dev-dependencies"
+        && (table == "dev-dependencies" || table.starts_with("target."))
+    {
         Kind::Dev
     } else {
         Kind::Other
@@ -169,7 +185,9 @@ fn parse_manifest(dir: &str, text: &str) -> Manifest {
             }
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else { continue };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
         if table_dep.is_some() {
             fields.push_str(line);
             fields.push(',');
@@ -178,7 +196,12 @@ fn parse_manifest(dir: &str, text: &str) -> Manifest {
         let key = key.trim().trim_matches('"');
         // `foo.workspace = true`, `foo.path = "x"`
         if let Some((name, field)) = key.split_once('.') {
-            flush(&mut m, kind, name.trim(), &format!("{} = {}", field.trim(), value.trim()));
+            flush(
+                &mut m,
+                kind,
+                name.trim(),
+                &format!("{} = {}", field.trim(), value.trim()),
+            );
         } else {
             flush(&mut m, kind, key, value);
         }
@@ -191,15 +214,26 @@ fn parse_manifest(dir: &str, text: &str) -> Manifest {
 
 impl Crates {
     pub fn new(root: &Path) -> Self {
-        Crates { root: root.to_path_buf(), owner: HashMap::new(), manifests: HashMap::new(), reach: HashMap::new() }
+        Crates {
+            root: root.to_path_buf(),
+            owner: HashMap::new(),
+            manifests: HashMap::new(),
+            reach: HashMap::new(),
+        }
     }
 
     fn manifest(&mut self, dir: &str) -> Option<Rc<Manifest>> {
         if let Some(m) = self.manifests.get(dir) {
             return m.clone();
         }
-        let path = if dir.is_empty() { self.root.join("Cargo.toml") } else { self.root.join(dir).join("Cargo.toml") };
-        let m = fs::read_to_string(path).ok().map(|t| Rc::new(parse_manifest(dir, &t)));
+        let path = if dir.is_empty() {
+            self.root.join("Cargo.toml")
+        } else {
+            self.root.join(dir).join("Cargo.toml")
+        };
+        let m = fs::read_to_string(path)
+            .ok()
+            .map(|t| Rc::new(parse_manifest(dir, &t)));
         self.manifests.insert(dir.to_string(), m.clone());
         m
     }
@@ -242,8 +276,14 @@ impl Crates {
     }
 
     fn deps_of(&mut self, crate_dir: &str, dev: bool) -> Vec<String> {
-        let Some(m) = self.manifest(crate_dir) else { return Vec::new() };
-        let (direct, ws) = if dev { (&m.dev, &m.ws_dev) } else { (&m.deps, &m.ws_deps) };
+        let Some(m) = self.manifest(crate_dir) else {
+            return Vec::new();
+        };
+        let (direct, ws) = if dev {
+            (&m.dev, &m.ws_dev)
+        } else {
+            (&m.deps, &m.ws_deps)
+        };
         let mut out = direct.clone();
         if !ws.is_empty() {
             let table = self.workspace_table(crate_dir);
@@ -284,13 +324,23 @@ impl Crates {
         if !test_file.ends_with(".rs") {
             return true;
         }
-        let (Some(t), Some(c)) = (self.crate_of(test_file), self.crate_of(code_file)) else { return true };
+        let (Some(t), Some(c)) = (self.crate_of(test_file), self.crate_of(code_file)) else {
+            return true;
+        };
         t == c || self.reachable(&t).contains(&c)
     }
 
     /// Crates that can call into `crate_dir`: those whose dependency closure contains it.
-    pub fn dependents(&mut self, crate_dir: &str, candidates: &BTreeSet<String>) -> BTreeSet<String> {
-        candidates.iter().filter(|c| c.as_str() == crate_dir || self.reachable(c).contains(crate_dir)).cloned().collect()
+    pub fn dependents(
+        &mut self,
+        crate_dir: &str,
+        candidates: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        candidates
+            .iter()
+            .filter(|c| c.as_str() == crate_dir || self.reachable(c).contains(crate_dir))
+            .cloned()
+            .collect()
     }
 }
 
@@ -321,7 +371,11 @@ h = { path = "../h" }
 "#,
         );
         assert!(m.package && !m.workspace);
-        assert_eq!(m.name.as_deref(), Some("a"), "the package name, for cargo test -p");
+        assert_eq!(
+            m.name.as_deref(),
+            Some("a"),
+            "the package name, for cargo test -p"
+        );
         assert_eq!(m.deps, vec!["crates/c", "crates/g", "crates/h"]);
         assert_eq!(m.ws_deps, vec!["b", "d"]);
         assert_eq!(m.dev, vec!["crates/e"]);

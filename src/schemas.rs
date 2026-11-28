@@ -35,24 +35,78 @@ pub const TOOL_NAMES: [&str; 29] = [
     "trace",
 ];
 
+/// Tools that change nothing outside Chisel's own rebuildable snapshot (an analysis, a cache, a
+/// read): `tools/list` marks them `annotations.readOnlyHint`. Recording results, starting or
+/// cancelling jobs, rewriting storage and the locks are not.
+pub const READ_ONLY: [&str; 22] = [
+    "analyze",
+    "update",
+    "diff_impact",
+    "impact",
+    "suggest_tests",
+    "stats",
+    "job_status",
+    "risk_map",
+    "test_gaps",
+    "triage",
+    "stale_tests",
+    "churn",
+    "ownership",
+    "coupling",
+    "history",
+    "who_reviews",
+    "check_file_lock",
+    "check_locks",
+    "list_file_locks",
+    "issues",
+    "issue",
+    "trace",
+];
+
 pub fn tool_list_json() -> Value {
-    json::parse(include_str!("schemas_data.json")).unwrap_or_else(|_| {
-        Value::object(vec![("tools".into(), Value::Array(Vec::new()))])
-    })
+    let mut list = json::parse(include_str!("schemas_data.json"))
+        .unwrap_or_else(|_| Value::object(vec![("tools".into(), Value::Array(Vec::new()))]));
+    if let Some(Value::Array(tools)) = list.get_mut("tools") {
+        for tool in tools.iter_mut() {
+            let name = tool
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if READ_ONLY.contains(&name.as_str()) {
+                tool.insert(
+                    "annotations",
+                    Value::object(vec![("readOnlyHint".into(), Value::Bool(true))]),
+                );
+            }
+        }
+    }
+    list
 }
 
 pub fn tool_schema(name: &str) -> Option<Value> {
     let list = tool_list_json();
     let tools = list.get("tools").and_then(|v| v.as_array())?;
-    tools.iter().find(|t| t.get("name").and_then(|v| v.as_str()) == Some(name)).cloned()
+    tools
+        .iter()
+        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some(name))
+        .cloned()
 }
 
 pub fn required_fields(name: &str) -> Vec<String> {
-    let Some(schema) = tool_schema(name) else { return Vec::new() };
-    schema.get("inputSchema")
+    let Some(schema) = tool_schema(name) else {
+        return Vec::new();
+    };
+    schema
+        .get("inputSchema")
         .and_then(|s| s.get("required"))
         .and_then(|v| v.as_array())
-        .map(|items| items.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 

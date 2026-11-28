@@ -20,16 +20,45 @@ pub const AGENT_NAME: &str = "chisel";
 
 /// Group name and its tools, in listing order. `core` is first and always on.
 pub const GROUPS: [(&str, &[&str]); 6] = [
-    ("core", &["analyze", "update", "diff_impact", "impact", "suggest_tests", "record_result", "stats"]),
+    (
+        "core",
+        &[
+            "analyze",
+            "update",
+            "diff_impact",
+            "impact",
+            "suggest_tests",
+            "record_result",
+            "stats",
+            "job_status",
+            "cancel_job",
+        ],
+    ),
     ("risk", &["risk_map", "test_gaps", "triage", "stale_tests"]),
-    ("history", &["churn", "ownership", "coupling", "history", "who_reviews"]),
-    ("maintenance", &["start_job", "job_status", "cancel_job", "optimize_storage"]),
-    ("locks", &["acquire_file_lock", "release_file_lock", "refresh_file_lock", "check_file_lock", "check_locks", "list_file_locks"]),
+    (
+        "history",
+        &["churn", "ownership", "coupling", "history", "who_reviews"],
+    ),
+    ("maintenance", &["start_job", "optimize_storage"]),
+    (
+        "locks",
+        &[
+            "acquire_file_lock",
+            "release_file_lock",
+            "refresh_file_lock",
+            "check_file_lock",
+            "check_locks",
+            "list_file_locks",
+        ],
+    ),
     ("issues", &["issues", "issue", "trace"]),
 ];
 
 pub fn group_of(tool: &str) -> Option<&'static str> {
-    GROUPS.iter().find(|(_, tools)| tools.contains(&tool)).map(|(g, _)| *g)
+    GROUPS
+        .iter()
+        .find(|(_, tools)| tools.contains(&tool))
+        .map(|(g, _)| *g)
 }
 
 fn group_tools(group: &str) -> Option<&'static [&'static str]> {
@@ -37,16 +66,27 @@ fn group_tools(group: &str) -> Option<&'static [&'static str]> {
 }
 
 fn group_names() -> String {
-    GROUPS.iter().map(|(g, _)| *g).collect::<Vec<_>>().join(", ")
+    GROUPS
+        .iter()
+        .map(|(g, _)| *g)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn catalogue() -> String {
-    format!("groups: {}; tools: {}", group_names(), TOOL_NAMES.join(", "))
+    format!(
+        "groups: {}; tools: {}",
+        group_names(),
+        TOOL_NAMES.join(", ")
+    )
 }
 
 /// Names in a list: commas or spaces, case and whitespace ignored.
 fn entries(raw: &str) -> Vec<String> {
-    raw.split(|c: char| c == ',' || c.is_whitespace()).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect()
+    raw.split(|c: char| c == ',' || c.is_whitespace())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 enum Problem {
@@ -68,7 +108,9 @@ fn resolve(entry: &str, allow_all: bool) -> Option<Vec<&'static str>> {
 /// The first unknown name, or (for a denylist) the first entry that would hide `core`.
 fn check(raw: &str, disable: bool) -> Result<(), Problem> {
     for entry in entries(raw) {
-        let Some(tools) = resolve(&entry, !disable) else { return Err(Problem::Unknown(entry)) };
+        let Some(tools) = resolve(&entry, !disable) else {
+            return Err(Problem::Unknown(entry));
+        };
         if disable && tools.iter().any(|t| group_of(t) == Some("core")) {
             return Err(Problem::Core(entry));
         }
@@ -85,11 +127,17 @@ pub struct Source {
 
 impl Source {
     fn env(var: &str, value: &str) -> Source {
-        Source { label: var.to_string(), value: value.to_string() }
+        Source {
+            label: var.to_string(),
+            value: value.to_string(),
+        }
     }
 
     fn file(key: &str, value: &str) -> Source {
-        Source { label: format!("AGENTS.md agent-tools line \"{AGENT_NAME}: {key}\""), value: value.to_string() }
+        Source {
+            label: format!("AGENTS.md agent-tools line \"{AGENT_NAME}: {key}\""),
+            value: value.to_string(),
+        }
     }
 }
 
@@ -104,13 +152,29 @@ impl ToolFilter {
     /// From the two env values only. An unknown name, or core in the denylist, is the one line
     /// to print before exiting 2.
     pub fn parse(tools: Option<&str>, disable: Option<&str>) -> Result<ToolFilter, String> {
-        let tools = tools.filter(|v| !v.trim().is_empty()).map(|v| Source::env(TOOLS_VAR, v));
-        let disable = disable.filter(|v| !v.trim().is_empty()).map(|v| Source::env(DISABLE_VAR, v));
+        let tools = tools
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| Source::env(TOOLS_VAR, v));
+        let disable = disable
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| Source::env(DISABLE_VAR, v));
         for (source, is_disable) in [(&tools, false), (&disable, true)] {
             if let Some(s) = source {
                 match check(&s.value, is_disable) {
-                    Err(Problem::Unknown(name)) => return Err(format!("{}: unknown group \"{name}\"; {}", s.label, catalogue())),
-                    Err(Problem::Core(name)) => return Err(format!("{}: group \"core\" is always on and cannot be disabled (\"{name}\"); {}", s.label, catalogue())),
+                    Err(Problem::Unknown(name)) => {
+                        return Err(format!(
+                            "{}: unknown group \"{name}\"; {}",
+                            s.label,
+                            catalogue()
+                        ))
+                    }
+                    Err(Problem::Core(name)) => {
+                        return Err(format!(
+                        "{}: group \"core\" is always on and cannot be disabled (\"{name}\"); {}",
+                        s.label,
+                        catalogue()
+                    ))
+                    }
                     Ok(()) => {}
                 }
             }
@@ -120,10 +184,29 @@ impl ToolFilter {
 
     /// From checked sources (see `check`).
     fn build(tools: Option<&Source>, disable: Option<&Source>) -> ToolFilter {
-        let mut filter = ToolFilter { active: tools.is_some() || disable.is_some(), hidden: BTreeMap::new() };
-        let allowed: Option<Vec<&str>> = tools.map(|s| entries(&s.value).iter().filter_map(|e| resolve(e, true)).flatten().collect());
+        let mut filter = ToolFilter {
+            active: tools.is_some() || disable.is_some(),
+            hidden: BTreeMap::new(),
+        };
+        let allowed: Option<Vec<&str>> = tools.map(|s| {
+            entries(&s.value)
+                .iter()
+                .filter_map(|e| resolve(e, true))
+                .flatten()
+                .collect()
+        });
         let denied: Vec<(&str, String)> = disable
-            .map(|s| entries(&s.value).into_iter().flat_map(|e| resolve(&e, false).unwrap_or_default().into_iter().map(move |t| (t, e.clone()))).collect())
+            .map(|s| {
+                entries(&s.value)
+                    .into_iter()
+                    .flat_map(|e| {
+                        resolve(&e, false)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(move |t| (t, e.clone()))
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         for tool in TOOL_NAMES {
             let group = group_of(tool).unwrap_or("core");
@@ -132,11 +215,17 @@ impl ToolFilter {
             }
             if let (Some(allowed), Some(source)) = (&allowed, tools) {
                 if !allowed.contains(&tool) {
-                    filter.hidden.insert(tool.to_string(), (source.label.clone(), group.to_string()));
+                    filter
+                        .hidden
+                        .insert(tool.to_string(), (source.label.clone(), group.to_string()));
                 }
             }
-            if let (Some((_, entry)), Some(source)) = (denied.iter().find(|(t, _)| *t == tool), disable) {
-                filter.hidden.insert(tool.to_string(), (source.label.clone(), entry.clone()));
+            if let (Some((_, entry)), Some(source)) =
+                (denied.iter().find(|(t, _)| *t == tool), disable)
+            {
+                filter
+                    .hidden
+                    .insert(tool.to_string(), (source.label.clone(), entry.clone()));
             }
         }
         filter
@@ -182,7 +271,11 @@ impl ToolFilter {
     /// One line: groups on and off, and how an agent changes them.
     pub fn summary(&self) -> String {
         let (on, off) = self.on_off();
-        let off = if off.is_empty() { "none".to_string() } else { off.join(", ") };
+        let off = if off.is_empty() {
+            "none".to_string()
+        } else {
+            off.join(", ")
+        };
         format!(
             "Tool groups on: {}. Off: {off}. Change them with a \"{AGENT_NAME}: disable <groups>\" or \"{AGENT_NAME}: tools <groups>\" line in the agent-tools block of AGENTS.md; {TOOLS_VAR} / {DISABLE_VAR} override it.",
             on.join(", ")
@@ -195,7 +288,11 @@ impl ToolFilter {
             return list;
         }
         if let Some(Value::Array(tools)) = list.get_mut("tools") {
-            tools.retain(|t| t.get("name").and_then(|v| v.as_str()).is_none_or(|n| self.enabled(n)));
+            tools.retain(|t| {
+                t.get("name")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|n| self.enabled(n))
+            });
         }
         list
     }
@@ -235,12 +332,24 @@ fn parse_always_run(list: &str) -> Result<AlwaysRun, String> {
     let Some((paths, tests)) = list.split_once("->") else {
         return Err("always-run needs \"<paths> -> <tests>\", e.g. \"chisel: always-run crates/a/src/** -> crates/a/tests/guard.rs\"".to_string());
     };
-    let split = |t: &str| -> Vec<String> { t.split(|c: char| c == ',' || c.is_whitespace()).map(|x| x.trim().trim_start_matches("./").to_string()).filter(|x| !x.is_empty()).collect() };
+    let split = |t: &str| -> Vec<String> {
+        t.split(|c: char| c == ',' || c.is_whitespace())
+            .map(|x| x.trim().trim_start_matches("./").to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
     let (paths, tests) = (split(paths), split(tests));
     if paths.is_empty() || tests.is_empty() {
-        return Err("always-run needs at least one path pattern before \"->\" and one test after it".to_string());
+        return Err(
+            "always-run needs at least one path pattern before \"->\" and one test after it"
+                .to_string(),
+        );
     }
-    Ok(AlwaysRun { paths, tests, line: list.trim().to_string() })
+    Ok(AlwaysRun {
+        paths,
+        tests,
+        line: list.trim().to_string(),
+    })
 }
 
 /// A fence line: its character, its length, and the info string after it.
@@ -264,7 +373,8 @@ fn agent_tools_block(text: &str) -> Option<Vec<&str>> {
                 }
             }
             Some((c, n, is_block)) => {
-                if fence(line).is_some_and(|(fc, fn_, info)| fc == c && fn_ >= n && info.is_empty()) {
+                if fence(line).is_some_and(|(fc, fn_, info)| fc == c && fn_ >= n && info.is_empty())
+                {
                     if is_block {
                         return Some(body);
                     }
@@ -281,17 +391,29 @@ fn agent_tools_block(text: &str) -> Option<Vec<&str>> {
 
 pub fn parse_agents_md(text: &str) -> AgentLines {
     let mut out = AgentLines::default();
-    let Some(lines) = agent_tools_block(text) else { return out };
+    let Some(lines) = agent_tools_block(text) else {
+        return out;
+    };
     out.block = true;
-    let warn = |msg: String| format!("AGENTS.md agent-tools: {msg} for {AGENT_NAME}; groups: {}", group_names());
+    let warn = |msg: String| {
+        format!(
+            "AGENTS.md agent-tools: {msg} for {AGENT_NAME}; groups: {}",
+            group_names()
+        )
+    };
     for line in lines {
         let line = line.split('#').next().unwrap_or("").trim();
-        let Some((tool, rest)) = line.split_once(':') else { continue };
+        let Some((tool, rest)) = line.split_once(':') else {
+            continue;
+        };
         if tool.trim().to_ascii_lowercase() != AGENT_NAME {
             continue;
         }
         let rest = rest.trim();
-        let (key, list) = rest.split_once(char::is_whitespace).map(|(k, l)| (k, l.trim())).unwrap_or((rest, ""));
+        let (key, list) = rest
+            .split_once(char::is_whitespace)
+            .map(|(k, l)| (k, l.trim()))
+            .unwrap_or((rest, ""));
         let key = key.to_ascii_lowercase();
         let (slot, disable) = match key.as_str() {
             "tools" => (&mut out.tools, false),
@@ -299,18 +421,26 @@ pub fn parse_agents_md(text: &str) -> AgentLines {
             "always-run" | "always_run" => {
                 match parse_always_run(list) {
                     Ok(rule) => out.always_run.push(rule),
-                    Err(e) => out.warnings.push(format!("AGENTS.md agent-tools: {e} for {AGENT_NAME}")),
+                    Err(e) => out
+                        .warnings
+                        .push(format!("AGENTS.md agent-tools: {e} for {AGENT_NAME}")),
                 }
                 continue;
             }
             _ => {
-                out.warnings.push(warn(format!("unknown key \"{key}\" (use tools, disable or always-run)")));
+                out.warnings.push(warn(format!(
+                    "unknown key \"{key}\" (use tools, disable or always-run)"
+                )));
                 continue;
             }
         };
         match check(list, disable) {
-            Err(Problem::Unknown(name)) => out.warnings.push(warn(format!("unknown group \"{name}\""))),
-            Err(Problem::Core(name)) => out.warnings.push(warn(format!("group \"core\" is always on and cannot be disabled (\"{name}\")"))),
+            Err(Problem::Unknown(name)) => {
+                out.warnings.push(warn(format!("unknown group \"{name}\"")))
+            }
+            Err(Problem::Core(name)) => out.warnings.push(warn(format!(
+                "group \"core\" is always on and cannot be disabled (\"{name}\")"
+            ))),
             Ok(()) if !entries(list).is_empty() => {
                 let joined = match slot.take() {
                     Some(prev) => format!("{prev},{list}"),
@@ -347,21 +477,34 @@ impl Surface {
         let get = |var: &str| std::env::var(var).ok().filter(|v| !v.trim().is_empty());
         let (env_tools, env_disable) = (get(TOOLS_VAR), get(DISABLE_VAR));
         ToolFilter::parse(env_tools.as_deref(), env_disable.as_deref())?;
-        let mut surface = Surface { env_tools, env_disable, path: project.join("AGENTS.md"), stamp: None, file: AgentLines::default(), filter: ToolFilter::default() };
+        let mut surface = Surface {
+            env_tools,
+            env_disable,
+            path: project.join("AGENTS.md"),
+            stamp: None,
+            file: AgentLines::default(),
+            filter: ToolFilter::default(),
+        };
         surface.reload();
         Ok(surface)
     }
 
     fn reload(&mut self) {
         self.stamp = stamp(&self.path);
-        self.file = std::fs::read_to_string(&self.path).map(|t| parse_agents_md(&t)).unwrap_or_default();
+        self.file = std::fs::read_to_string(&self.path)
+            .map(|t| parse_agents_md(&t))
+            .unwrap_or_default();
         let tools = match &self.env_tools {
             Some(v) => Some(Source::env(TOOLS_VAR, v)),
             None => self.file.tools.as_deref().map(|v| Source::file("tools", v)),
         };
         let disable = match &self.env_disable {
             Some(v) => Some(Source::env(DISABLE_VAR, v)),
-            None => self.file.disable.as_deref().map(|v| Source::file("disable", v)),
+            None => self
+                .file
+                .disable
+                .as_deref()
+                .map(|v| Source::file("disable", v)),
         };
         self.filter = ToolFilter::build(tools.as_ref(), disable.as_ref());
     }
@@ -371,7 +514,12 @@ impl Surface {
         if stamp(&self.path) == self.stamp {
             return false;
         }
-        let before: Vec<String> = self.filter.hidden_tools().into_iter().map(String::from).collect();
+        let before: Vec<String> = self
+            .filter
+            .hidden_tools()
+            .into_iter()
+            .map(String::from)
+            .collect();
         self.reload();
         before != self.filter.hidden_tools()
     }
@@ -388,7 +536,11 @@ impl Surface {
             return Vec::new();
         }
         let mut lines = self.file.warnings.clone();
-        lines.push(self.filter.summary());
+        // Behind Mem-Harness the harness owns the switches; the switched-off groups are not
+        // named to the agent (it has no way to turn them on from here).
+        if !crate::engine::under_harness() {
+            lines.push(self.filter.summary());
+        }
         lines
     }
 }
@@ -400,9 +552,16 @@ mod tests {
     #[test]
     fn every_tool_has_exactly_one_group() {
         for tool in TOOL_NAMES {
-            assert_eq!(GROUPS.iter().filter(|(_, t)| t.contains(&tool)).count(), 1, "{tool}");
+            assert_eq!(
+                GROUPS.iter().filter(|(_, t)| t.contains(&tool)).count(),
+                1,
+                "{tool}"
+            );
         }
-        assert_eq!(GROUPS.iter().map(|(_, t)| t.len()).sum::<usize>(), TOOL_NAMES.len());
+        assert_eq!(
+            GROUPS.iter().map(|(_, t)| t.len()).sum::<usize>(),
+            TOOL_NAMES.len()
+        );
     }
 
     #[test]
@@ -430,7 +589,17 @@ mod tests {
     #[test]
     fn core_cannot_be_disabled_and_unknown_names_are_errors() {
         let f = ToolFilter::parse(Some("locks"), None).unwrap();
-        assert!(["analyze", "update", "diff_impact", "impact", "suggest_tests", "record_result", "stats"].iter().all(|t| f.enabled(t)));
+        assert!([
+            "analyze",
+            "update",
+            "diff_impact",
+            "impact",
+            "suggest_tests",
+            "record_result",
+            "stats"
+        ]
+        .iter()
+        .all(|t| f.enabled(t)));
         for name in ["core", "Analyze", "diff_impact"] {
             let err = ToolFilter::parse(None, Some(name)).unwrap_err();
             let lower = name.to_ascii_lowercase();
@@ -438,8 +607,13 @@ mod tests {
         }
         let err = ToolFilter::parse(None, Some("lokcs")).unwrap_err();
         assert!(err.starts_with("CHISEL_DISABLE: unknown group \"lokcs\"; groups: core, risk, history, maintenance, locks, issues; tools: analyze, "), "{err}");
-        assert!(ToolFilter::parse(None, Some("all")).is_err(), "all is only for CHISEL_TOOLS");
-        assert!(ToolFilter::parse(Some("nope"), None).unwrap_err().starts_with("CHISEL_TOOLS: unknown group \"nope\""));
+        assert!(
+            ToolFilter::parse(None, Some("all")).is_err(),
+            "all is only for CHISEL_TOOLS"
+        );
+        assert!(ToolFilter::parse(Some("nope"), None)
+            .unwrap_err()
+            .starts_with("CHISEL_TOOLS: unknown group \"nope\""));
     }
 
     #[test]
@@ -463,7 +637,10 @@ mod tests {
         assert_eq!(parse_agents_md(&real).disable.as_deref(), Some("risk"));
         // A longer closing fence closes; a shorter one is content.
         let long = "````agent-tools\nchisel: disable locks\n```\nchisel: disable history\n`````\n";
-        assert_eq!(parse_agents_md(long).disable.as_deref(), Some("locks,history"));
+        assert_eq!(
+            parse_agents_md(long).disable.as_deref(),
+            Some("locks,history")
+        );
     }
 
     #[test]
@@ -472,7 +649,17 @@ mod tests {
         assert_eq!(lines.disable, None);
         assert_eq!(lines.tools.as_deref(), Some("risk"));
         assert_eq!(lines.warnings[0], "AGENTS.md agent-tools: unknown group \"lokcs\" for chisel; groups: core, risk, history, maintenance, locks, issues");
-        assert!(lines.warnings[1].contains("group \"core\" is always on and cannot be disabled (\"core\") for chisel"), "{:?}", lines.warnings);
-        assert!(lines.warnings[2].contains("unknown key \"enable\""), "{:?}", lines.warnings);
+        assert!(
+            lines.warnings[1].contains(
+                "group \"core\" is always on and cannot be disabled (\"core\") for chisel"
+            ),
+            "{:?}",
+            lines.warnings
+        );
+        assert!(
+            lines.warnings[2].contains("unknown key \"enable\""),
+            "{:?}",
+            lines.warnings
+        );
     }
 }

@@ -45,7 +45,9 @@ pub fn type_name(written: &str) -> Option<String> {
             break;
         }
     }
-    let path_end = t.find(|c: char| !(ident_char(c) || c == ':')).unwrap_or(t.len());
+    let path_end = t
+        .find(|c: char| !(ident_char(c) || c == ':'))
+        .unwrap_or(t.len());
     let path = &t[..path_end];
     let last = path.rsplit("::").next().unwrap_or(path);
     if last.is_empty() || last.chars().next().is_some_and(|c| c.is_ascii_digit()) {
@@ -131,7 +133,11 @@ fn split_for(header: &str) -> Option<(&str, &str)> {
         match bytes[i] {
             b'<' => depth += 1,
             b'>' => depth -= 1,
-            b'f' if depth == 0 && header[i..].starts_with("for") && (i == 0 || !ident_char(bytes[i - 1] as char)) && bytes.get(i + 3).is_some_and(|b| b.is_ascii_whitespace()) => {
+            b'f' if depth == 0
+                && header[i..].starts_with("for")
+                && (i == 0 || !ident_char(bytes[i - 1] as char))
+                && bytes.get(i + 3).is_some_and(|b| b.is_ascii_whitespace()) =>
+            {
                 return Some((&header[..i], &header[i + 3..]));
             }
             _ => {}
@@ -170,7 +176,10 @@ pub fn impl_blocks(text: &str) -> Vec<ImplBlock> {
     // (block, offset of its opening brace)
     let mut pending: Vec<(ImplBlock, usize)> = Vec::new();
     for (index, &line_start) in starts.iter().enumerate() {
-        let line_end = code[line_start..].find('\n').map(|n| line_start + n).unwrap_or(code.len());
+        let line_end = code[line_start..]
+            .find('\n')
+            .map(|n| line_start + n)
+            .unwrap_or(code.len());
         let line = &code[line_start..line_end];
         let item = strip_item_prefix(line);
         let (is_trait, rest) = if let Some(r) = item.strip_prefix("impl") {
@@ -184,31 +193,51 @@ pub fn impl_blocks(text: &str) -> Vec<ImplBlock> {
             continue;
         };
         let header_start = line_end - rest.len();
-        let Some(brace_rel) = code[header_start..].find(['{', ';']) else { continue };
+        let Some(brace_rel) = code[header_start..].find(['{', ';']) else {
+            continue;
+        };
         let brace = header_start + brace_rel;
         if code.as_bytes()[brace] != b'{' {
             continue;
         }
         let header = &code[header_start..brace];
-        let header = match header.find(" where") .or_else(|| header.find("\nwhere")) {
+        let header = match header.find(" where").or_else(|| header.find("\nwhere")) {
             Some(w) => &header[..w],
             None => header,
         };
         let block = if is_trait {
-            let name: String = header.trim_start().chars().take_while(|c| ident_char(*c)).collect();
+            let name: String = header
+                .trim_start()
+                .chars()
+                .take_while(|c| ident_char(*c))
+                .collect();
             if name.is_empty() {
                 continue;
             }
-            ImplBlock { start: index + 1, end: index + 1, ty: name, trait_name: None, is_trait: true }
+            ImplBlock {
+                start: index + 1,
+                end: index + 1,
+                ty: name,
+                trait_name: None,
+                is_trait: true,
+            }
         } else {
             let header = skip_generics(header);
             let (trait_part, ty_part) = match split_for(header) {
                 Some((t, ty)) => (Some(t), ty),
                 None => (None, header),
             };
-            let Some(ty) = type_name(ty_part) else { continue };
+            let Some(ty) = type_name(ty_part) else {
+                continue;
+            };
             let trait_name = trait_part.and_then(|t| type_name(t.trim().trim_start_matches('!')));
-            ImplBlock { start: index + 1, end: index + 1, ty, trait_name, is_trait: false }
+            ImplBlock {
+                start: index + 1,
+                end: index + 1,
+                ty,
+                trait_name,
+                is_trait: false,
+            }
         };
         pending.push((block, brace));
     }
@@ -237,7 +266,10 @@ pub fn impl_blocks(text: &str) -> Vec<ImplBlock> {
 
 /// The innermost block holding 1-based `line`.
 pub fn owner_at(blocks: &[ImplBlock], line: usize) -> Option<&ImplBlock> {
-    blocks.iter().filter(|b| b.start <= line && line <= b.end).min_by_key(|b| b.end - b.start)
+    blocks
+        .iter()
+        .filter(|b| b.start <= line && line <= b.end)
+        .min_by_key(|b| b.end - b.start)
 }
 
 /// Struct name -> field name -> field type, for structs with named fields.
@@ -252,11 +284,17 @@ pub fn struct_fields(text: &str) -> HashMap<String, HashMap<String, String>> {
             continue;
         }
         let rest = &code[at + 7..];
-        let name: String = rest.trim_start().chars().take_while(|c| ident_char(*c)).collect();
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| ident_char(*c))
+            .collect();
         if name.is_empty() {
             continue;
         }
-        let Some(open_rel) = rest.find(['{', ';', '(']) else { break };
+        let Some(open_rel) = rest.find(['{', ';', '(']) else {
+            break;
+        };
         if rest.as_bytes()[open_rel] != b'{' {
             continue;
         }
@@ -307,13 +345,21 @@ pub fn local_types(text: &str) -> HashMap<String, String> {
     let mut found: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut add = |name: &str, ty: Option<String>| {
         if let Some(ty) = ty {
-            if !name.is_empty() && name != "_" && name != "self" && !NOT_TYPES.contains(&ty.as_str()) {
+            if !name.is_empty()
+                && name != "_"
+                && name != "self"
+                && !NOT_TYPES.contains(&ty.as_str())
+            {
                 found.entry(name.to_string()).or_default().insert(ty);
             }
         }
     };
     let bytes = code.as_bytes();
-    let word_at = |i: usize, w: &str| code[i..].starts_with(w) && (i == 0 || !ident_char(bytes[i - 1] as char)) && code[i + w.len()..].starts_with(|c: char| c.is_whitespace() || c == '(' || c == '<');
+    let word_at = |i: usize, w: &str| {
+        code[i..].starts_with(w)
+            && (i == 0 || !ident_char(bytes[i - 1] as char))
+            && code[i + w.len()..].starts_with(|c: char| c.is_whitespace() || c == '(' || c == '<')
+    };
     let mut i = 0;
     while i < bytes.len() {
         if word_at(i, "let") {
@@ -364,21 +410,31 @@ pub fn local_types(text: &str) -> HashMap<String, String> {
         }
         i += 1;
     }
-    found.into_iter().filter(|(_, tys)| tys.len() == 1).map(|(k, tys)| (k, tys.into_iter().next().unwrap_or_default())).collect()
+    found
+        .into_iter()
+        .filter(|(_, tys)| tys.len() == 1)
+        .map(|(k, tys)| (k, tys.into_iter().next().unwrap_or_default()))
+        .collect()
 }
 
 /// The type an expression constructs: `Type::f(`, `path::Type::f(`, `Type {`, `Type(`.
 fn constructed_type(expr: &str) -> Option<String> {
     let e = expr.trim_start().trim_start_matches('&').trim_start();
     let e = e.strip_prefix("mut ").unwrap_or(e);
-    let end = e.find(|c: char| !(ident_char(c) || c == ':')).unwrap_or(e.len());
+    let end = e
+        .find(|c: char| !(ident_char(c) || c == ':'))
+        .unwrap_or(e.len());
     let path = &e[..end];
     let next = e[end..].trim_start();
     let segs: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
     let upper = |s: &str| s.chars().next().is_some_and(|c| c.is_ascii_uppercase());
     let ty = if next.starts_with('(') && segs.len() >= 2 {
         // `Type::new(`: the type is the segment before the function.
-        segs[..segs.len() - 1].iter().rev().find(|s| upper(s)).copied()
+        segs[..segs.len() - 1]
+            .iter()
+            .rev()
+            .find(|s| upper(s))
+            .copied()
     } else if next.starts_with('{') || next.starts_with('(') {
         segs.last().filter(|s| upper(s)).copied()
     } else {
@@ -398,12 +454,34 @@ mod tests {
     fn impl_and_trait_blocks_own_their_methods() {
         let text = "pub struct GlyphAtlas;\n\nimpl GlyphAtlas {\n    pub fn new() -> Self {\n        let s = \"}\";\n        GlyphAtlas\n    }\n}\n\nimpl<T: Clone> Default for Wrap<T> where T: Copy {\n    fn default() -> Self { todo() }\n}\n\npub(crate) trait Shape {\n    fn area(&self) -> f32 { 0.0 }\n}\n\nimpl<'a> From<&'a str> for Box<Name> {\n    fn from(s: &str) -> Self { x }\n}\n\nfn ret() -> impl Iterator<Item = u8> {\n    std::iter::empty()\n}\n";
         let blocks = impl_blocks(text);
-        let tys: Vec<(&str, Option<&str>, bool)> = blocks.iter().map(|b| (b.ty.as_str(), b.trait_name.as_deref(), b.is_trait)).collect();
-        assert_eq!(tys, vec![("GlyphAtlas", None, false), ("Wrap", Some("Default"), false), ("Shape", None, true), ("Name", Some("From"), false)]);
-        assert_eq!((blocks[0].start, blocks[0].end), (3, 8), "a brace in a string does not close the impl");
-        assert_eq!(owner_at(&blocks, 4).map(|b| b.ty.as_str()), Some("GlyphAtlas"));
+        let tys: Vec<(&str, Option<&str>, bool)> = blocks
+            .iter()
+            .map(|b| (b.ty.as_str(), b.trait_name.as_deref(), b.is_trait))
+            .collect();
+        assert_eq!(
+            tys,
+            vec![
+                ("GlyphAtlas", None, false),
+                ("Wrap", Some("Default"), false),
+                ("Shape", None, true),
+                ("Name", Some("From"), false)
+            ]
+        );
+        assert_eq!(
+            (blocks[0].start, blocks[0].end),
+            (3, 8),
+            "a brace in a string does not close the impl"
+        );
+        assert_eq!(
+            owner_at(&blocks, 4).map(|b| b.ty.as_str()),
+            Some("GlyphAtlas")
+        );
         assert_eq!(owner_at(&blocks, 11).map(|b| b.ty.as_str()), Some("Wrap"));
-        assert_eq!(owner_at(&blocks, 23), None, "-> impl Trait is not an impl block");
+        assert_eq!(
+            owner_at(&blocks, 23),
+            None,
+            "-> impl Trait is not an impl block"
+        );
     }
 
     #[test]
@@ -417,7 +495,10 @@ mod tests {
         assert_eq!(t.get("b").map(String::as_str), Some("Board"));
         assert_eq!(t.get("v").map(String::as_str), Some("Vec"));
         assert!(!t.contains_key("o"), "Some(..) names no type");
-        assert!(!t.contains_key("x"), "a name bound to two types is ambiguous");
+        assert!(
+            !t.contains_key("x"),
+            "a name bound to two types is ambiguous"
+        );
         assert_eq!(t.get("n").map(String::as_str), Some("usize"));
     }
 
