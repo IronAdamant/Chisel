@@ -63,7 +63,7 @@ chisel ready --json                        # one line: can Chisel answer here no
 | `diff_impact` | Which tests do I need to run for what I just changed? Tests you changed first, then tests that call the changed functions and tests of their callers, ranked by how much of the change they reach. Guard tests and always-run rules come per test file in `guards`. `run` holds narrow commands. `since` covers committed work. Once results are recorded, `not_run_on_tree` lists the reached tests with no result on this tree. |
 | `impact`, `suggest_tests` | Which tests cover these files, ranked? |
 | `triage`, `risk_map`, `test_gaps` | Where is risk: churn, coupling, coverage gaps, one-author code, flaky tests? |
-| `churn`, `coupling`, `history` | How often does this change, and what changes with it? |
+| `churn`, `coupling`, `history` | How often does this change, and what changes with it? `coupling` with `branches` (CLI `--branches`): which files do two or more live branches change, since their merge-base with main (the files that conflict at every merge)? |
 | `ownership`, `who_reviews` | Who wrote it, and who maintains it now? |
 | `stale_tests` | Which tests point at code that no longer exists? |
 | `record_result`, `stats`, `optimize_storage` | Feed results back (with a failure's message and the OS; every result keeps the git tree it ran against, a pass the commit too, so a pass on uncommitted work still matches once that work is committed; the reply carries `evidence`, the pointer an Adsertio claim takes as it is; a failure opens an issue), read counts and which tests have not passed since a commit or never ran on an OS, compact the snapshot. |
