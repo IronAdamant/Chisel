@@ -1,8 +1,11 @@
-use super::*;
 use super::deps::quoted_token;
+use super::*;
 
 pub(super) fn extract_ruby(file_path: &str, content: &str) -> Vec<CodeUnit> {
-    let lines: Vec<&str> = content.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let lines: Vec<&str> = content
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
+        .collect();
     let mut units = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
@@ -39,7 +42,12 @@ fn ruby_end(lines: &[&str], start: usize) -> usize {
     let mut depth = 0i32;
     for (i, line) in lines.iter().enumerate().skip(start) {
         let t = line.trim();
-        if t.starts_with("class ") || t.starts_with("module ") || t.starts_with("def ") || t.starts_with("do") || t == "do" {
+        if t.starts_with("class ")
+            || t.starts_with("module ")
+            || t.starts_with("def ")
+            || t.starts_with("do")
+            || t == "do"
+        {
             depth += 1;
         }
         if t == "end" || t.starts_with("end ") || t.starts_with("end#") {
@@ -53,7 +61,10 @@ fn ruby_end(lines: &[&str], start: usize) -> usize {
 }
 
 pub(super) fn extract_brace(file_path: &str, content: &str, lang: &str) -> Vec<CodeUnit> {
-    let raw: Vec<&str> = content.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let raw: Vec<&str> = content
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
+        .collect();
     let cleaned = strip_brace_comments(&raw);
     let mut units = Vec::new();
     for (i, line) in cleaned.iter().enumerate() {
@@ -66,7 +77,11 @@ pub(super) fn extract_brace(file_path: &str, content: &str, lang: &str) -> Vec<C
                 kind = "test_case".into();
             }
             // `struct Unit;` and `struct Pair(u8, u8);` have no body: they end at the `;`.
-            let end = if kind != "function" && kind != "test_case" && body_less(&cleaned, i) { i + 1 } else { brace_end(&cleaned, i) };
+            let end = if kind != "function" && kind != "test_case" && body_less(&cleaned, i) {
+                i + 1
+            } else {
+                brace_end(&cleaned, i)
+            };
             units.push(CodeUnit {
                 file_path: file_path.into(),
                 name,
@@ -85,7 +100,18 @@ fn decl_on_line(t: &str, lang: &str) -> Option<(String, String)> {
     if t.starts_with('@') || t.starts_with('[') {
         return None;
     }
-    for key in ["class ", "struct ", "interface ", "enum ", "trait ", "protocol ", "actor ", "object ", "mixin ", "extension "] {
+    for key in [
+        "class ",
+        "struct ",
+        "interface ",
+        "enum ",
+        "trait ",
+        "protocol ",
+        "actor ",
+        "object ",
+        "mixin ",
+        "extension ",
+    ] {
         if let Some(name) = keyword_name(t, &[key]) {
             // The keyword decides the kind, after any modifiers (`pub struct`, `public enum`).
             let kind = match key {
@@ -123,7 +149,19 @@ fn decl_on_line(t: &str, lang: &str) -> Option<(String, String)> {
             return Some((name, "test_case".into()));
         }
     }
-    if matches!(lang, "javascript" | "typescript" | "php" | "kotlin" | "dart" | "swift" | "java" | "csharp" | "c" | "cpp") {
+    if matches!(
+        lang,
+        "javascript"
+            | "typescript"
+            | "php"
+            | "kotlin"
+            | "dart"
+            | "swift"
+            | "java"
+            | "csharp"
+            | "c"
+            | "cpp"
+    ) {
         if let Some(name) = after_keyword_fn(t, &["function ", "func ", "fun "]) {
             return Some((name, "function".into()));
         }
@@ -139,7 +177,10 @@ fn jest_block(t: &str) -> Option<(String, String)> {
     let rest = rest.trim_start();
     let rest = if let Some(after_dot) = rest.strip_prefix('.') {
         let after_dot = after_dot.trim_start();
-        let mod_len = after_dot.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+        let mod_len = after_dot
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .count();
         let modifier = &after_dot[..mod_len];
         if !matches!(modifier, "only" | "skip" | "todo") {
             return None;
@@ -153,7 +194,11 @@ fn jest_block(t: &str) -> Option<(String, String)> {
     if name.is_empty() {
         return None;
     }
-    let unit_type = if kind == "describe" { "test_suite" } else { "test_case" };
+    let unit_type = if kind == "describe" {
+        "test_suite"
+    } else {
+        "test_case"
+    };
     Some((name, unit_type.into()))
 }
 
@@ -178,8 +223,12 @@ fn keyword_name(t: &str, keys: &[&str]) -> Option<String> {
         // modifiers before the keyword: "public class Foo"
         if let Some(idx) = t.find(k) {
             let before = t[..idx].trim();
-            if (before.split_whitespace().all(is_modifier) && !before.is_empty() || before.is_empty())
-                && (idx == 0 || t.as_bytes().get(idx - 1).is_some_and(|b| b.is_ascii_whitespace()))
+            if (before.split_whitespace().all(is_modifier) && !before.is_empty()
+                || before.is_empty())
+                && (idx == 0
+                    || t.as_bytes()
+                        .get(idx - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace()))
             {
                 return ident(&t[idx + k.len()..]);
             }
@@ -191,10 +240,30 @@ fn keyword_name(t: &str, keys: &[&str]) -> Option<String> {
 fn is_modifier(w: &str) -> bool {
     matches!(
         w,
-        "public" | "private" | "protected" | "internal" | "static" | "final"
-            | "abstract" | "sealed" | "open" | "data" | "override" | "virtual"
-            | "async" | "partial" | "readonly" | "extern" | "unsafe" | "export"
-            | "default" | "synchronized" | "native" | "strictfp" | "inline" | "pub"
+        "public"
+            | "private"
+            | "protected"
+            | "internal"
+            | "static"
+            | "final"
+            | "abstract"
+            | "sealed"
+            | "open"
+            | "data"
+            | "override"
+            | "virtual"
+            | "async"
+            | "partial"
+            | "readonly"
+            | "extern"
+            | "unsafe"
+            | "export"
+            | "default"
+            | "synchronized"
+            | "native"
+            | "strictfp"
+            | "inline"
+            | "pub"
     ) || (w.starts_with("pub(") && w.ends_with(')'))
 }
 
@@ -204,7 +273,11 @@ fn ident(rest: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    if name.is_empty() { None } else { Some(name) }
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 fn go_func_name(t: &str) -> Option<String> {
@@ -231,7 +304,11 @@ fn rust_attr_head(line: &str) -> Option<&str> {
     let rest = line.trim().strip_prefix("#[")?.trim_start();
     let end = rest.find(']')?;
     let head = rest[..end].split('(').next()?.trim();
-    if head.is_empty() { None } else { Some(head) }
+    if head.is_empty() {
+        None
+    } else {
+        Some(head)
+    }
 }
 
 fn is_rust_test_attr(head: &str) -> bool {
@@ -269,7 +346,9 @@ fn line_has_rust_test_attr(line: &str) -> bool {
     let mut rest = line.trim();
     while let Some(start) = rest.find("#[") {
         let after = &rest[start..];
-        let Some(head) = rust_attr_head(after) else { break };
+        let Some(head) = rust_attr_head(after) else {
+            break;
+        };
         if is_rust_test_attr(head) {
             return true;
         }
@@ -281,7 +360,15 @@ fn line_has_rust_test_attr(line: &str) -> bool {
 
 fn rust_fn_name(t: &str) -> Option<String> {
     let mut s = t;
-    for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "const ", "unsafe ", "extern "] {
+    for prefix in [
+        "pub(crate) ",
+        "pub(super) ",
+        "pub ",
+        "async ",
+        "const ",
+        "unsafe ",
+        "extern ",
+    ] {
         if let Some(r) = s.strip_prefix(prefix) {
             s = r.trim_start();
         }
@@ -327,7 +414,13 @@ fn method_name(t: &str) -> Option<String> {
     }
     let paren = t.find('(')?;
     let head = t[..paren].trim();
-    if head.is_empty() || head.ends_with("if") || head.ends_with("for") || head.ends_with("while") || head.ends_with("switch") || head.ends_with("catch") {
+    if head.is_empty()
+        || head.ends_with("if")
+        || head.ends_with("for")
+        || head.ends_with("while")
+        || head.ends_with("switch")
+        || head.ends_with("catch")
+    {
         return None;
     }
     let mut parts: Vec<&str> = head.split_whitespace().collect();
@@ -343,7 +436,13 @@ fn method_name(t: &str) -> Option<String> {
     }
     let name = parts.last()?.trim_end_matches(')');
     let name = name.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-    if name.is_empty() || is_modifier(name) || matches!(name, "if" | "for" | "while" | "switch" | "return" | "new" | "require" | "include") {
+    if name.is_empty()
+        || is_modifier(name)
+        || matches!(
+            name,
+            "if" | "for" | "while" | "switch" | "return" | "new" | "require" | "include"
+        )
+    {
         return None;
     }
     // `const x = require(...)` is a call, not a declaration.

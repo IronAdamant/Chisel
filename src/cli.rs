@@ -75,7 +75,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let env_project = env::var("CHISEL_PROJECT_DIR").ok().map(PathBuf::from);
     let mut explicit_dirs = env_project.is_some();
     let mut explicit_project = env_project.is_some();
-    let mut project_dir = env_project.unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let mut project_dir =
+        env_project.unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let mut storage_dir = env::var("CHISEL_STORAGE_DIR").ok().map(PathBuf::from);
     explicit_dirs |= storage_dir.is_some();
     let mut worktree = None;
@@ -153,7 +154,9 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             worktree = Some(PathBuf::from(v));
         } else if a == "--worktree" {
             i += 1;
-            worktree = Some(PathBuf::from(argv.get(i).ok_or("missing --worktree: pass the absolute path of a git worktree")?));
+            worktree = Some(PathBuf::from(argv.get(i).ok_or(
+                "missing --worktree: pass the absolute path of a git worktree",
+            )?));
         } else if a == "--json" {
             json = true;
         } else if a == "--host" {
@@ -161,10 +164,18 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             host = argv.get(i).ok_or("missing --host")?.clone();
         } else if a == "--port" {
             i += 1;
-            port = argv.get(i).ok_or("missing --port")?.parse().map_err(|_| "bad port")?;
+            port = argv
+                .get(i)
+                .ok_or("missing --port")?
+                .parse()
+                .map_err(|_| "bad port")?;
         } else if a == "--ttl" {
             i += 1;
-            ttl = argv.get(i).ok_or("missing --ttl")?.parse().map_err(|_| "bad ttl")?;
+            ttl = argv
+                .get(i)
+                .ok_or("missing --ttl")?
+                .parse()
+                .map_err(|_| "bad ttl")?;
         } else if a == "--purpose" {
             i += 1;
             purpose = Some(argv.get(i).ok_or("missing --purpose")?.clone());
@@ -178,7 +189,12 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             no_auto_update = true;
         } else if a == "--limit" {
             i += 1;
-            limit = Some(argv.get(i).ok_or("missing --limit")?.parse().map_err(|_| "bad limit")?);
+            limit = Some(
+                argv.get(i)
+                    .ok_or("missing --limit")?
+                    .parse()
+                    .map_err(|_| "bad limit")?,
+            );
         } else if a == "--shard" {
             i += 1;
             shard = Some(argv.get(i).ok_or("missing --shard")?.clone());
@@ -194,7 +210,12 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             git_ref = Some(r);
         } else if a == "--depth" {
             i += 1;
-            depth = Some(argv.get(i).ok_or("missing --depth")?.parse().map_err(|_| "bad depth: use 1, 2 or 3")?);
+            depth = Some(
+                argv.get(i)
+                    .ok_or("missing --depth")?
+                    .parse()
+                    .map_err(|_| "bad depth: use 1, 2 or 3")?,
+            );
         } else if a == "--kind" {
             i += 1;
             kind = Some(argv.get(i).ok_or("missing --kind")?.clone());
@@ -224,7 +245,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             once = true;
         } else if a == "--interval" {
             i += 1;
-            interval_secs = argv.get(i).ok_or("missing --interval")?.parse().map_err(|_| "bad interval")?;
+            interval_secs = argv
+                .get(i)
+                .ok_or("missing --interval")?
+                .parse()
+                .map_err(|_| "bad interval")?;
             if interval_secs == 0 {
                 interval_secs = 1;
             }
@@ -242,20 +267,35 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             unit = Some(argv.get(i).ok_or("missing --unit")?.clone());
         } else if a == "--min-count" {
             i += 1;
-            min_count = Some(argv.get(i).ok_or("missing --min-count")?.parse().map_err(|_| "bad min-count")?);
+            min_count = Some(
+                argv.get(i)
+                    .ok_or("missing --min-count")?
+                    .parse()
+                    .map_err(|_| "bad min-count")?,
+            );
         } else if a == "--no-exclude-tests" {
             no_exclude_tests = true;
         } else if a == "--proximity" {
             proximity_adjustment = Some(true);
         } else if a == "--top-n" {
             i += 1;
-            top_n = Some(argv.get(i).ok_or("missing --top-n")?.parse().map_err(|_| "bad top-n")?);
+            top_n = Some(
+                argv.get(i)
+                    .ok_or("missing --top-n")?
+                    .parse()
+                    .map_err(|_| "bad top-n")?,
+            );
         } else if a == "--agent-id" {
             i += 1;
             agent_id = Some(argv.get(i).ok_or("missing --agent-id")?.clone());
         } else if a == "--duration" {
             i += 1;
-            duration_ms = Some(argv.get(i).ok_or("missing --duration")?.parse().map_err(|_| "bad duration")?);
+            duration_ms = Some(
+                argv.get(i)
+                    .ok_or("missing --duration")?
+                    .parse()
+                    .map_err(|_| "bad duration")?,
+            );
         } else if a == "--command" {
             i += 1;
             capture_command = Some(argv.get(i).ok_or("missing --command")?.clone());
@@ -270,18 +310,40 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             brief = true;
         } else if a == "--write" {
             write = true;
-        } else if let Some(key) = ["--message", "--platform", "--not-passed-since", "--not-run-on"].iter().find(|f| **f == a.as_str()) {
+        } else if let Some(key) = [
+            "--message",
+            "--platform",
+            "--not-passed-since",
+            "--not-run-on",
+        ]
+        .iter()
+        .find(|f| **f == a.as_str())
+        {
             i += 1;
             let v = argv.get(i).ok_or_else(|| format!("missing {key}"))?.clone();
-            extra.push((key.trim_start_matches("--").replace('-', "_"), Value::String(v)));
+            extra.push((
+                key.trim_start_matches("--").replace('-', "_"),
+                Value::String(v),
+            ));
         } else if a == "--auto-update-limit" {
             i += 1;
-            let n: i64 = argv.get(i).ok_or("missing --auto-update-limit")?.parse().map_err(|_| "bad auto-update-limit: a number of files")?;
+            let n: i64 = argv
+                .get(i)
+                .ok_or("missing --auto-update-limit")?
+                .parse()
+                .map_err(|_| "bad auto-update-limit: a number of files")?;
             extra.push(("auto_update_limit".into(), Value::Int(n)));
         } else if a == "--help" || a == "-h" {
             help = true;
         } else if a.starts_with("--") {
-            return Err(format!("status=error unknown flag {a}. `chisel {} --help` lists the flags.", if command.is_empty() { "<command>" } else { command.as_str() }));
+            return Err(format!(
+                "status=error unknown flag {a}. `chisel {} --help` lists the flags.",
+                if command.is_empty() {
+                    "<command>"
+                } else {
+                    command.as_str()
+                }
+            ));
         } else if command.is_empty() {
             command = a.clone();
         } else {
@@ -306,18 +368,67 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut default_worktree = None;
     if !explicit_dirs {
         if let Some((main, tree)) = crate::engine::linked_worktree(&project_dir) {
-            if main.join(".chisel").join(crate::store::STORE_NAME).is_file() && !tree.join(".chisel").join(crate::store::STORE_NAME).is_file() {
+            if main
+                .join(".chisel")
+                .join(crate::store::STORE_NAME)
+                .is_file()
+                && !tree
+                    .join(".chisel")
+                    .join(crate::store::STORE_NAME)
+                    .is_file()
+            {
                 project_dir = main;
                 default_worktree = Some(tree);
             }
         }
     }
     Ok(Args {
-        command, project_dir, storage_dir, json, positionals, host, port, ttl, purpose, test_command,
-        force, working_tree, auto_update, no_auto_update, limit, shard, directory, git_ref, depth, kind, passed,
-        coverage_mode, proximity_adjustment, exclude_new_file_boost, allow_repo_extractor, once, interval_secs,
-        functions, fallback, unit, min_count, no_exclude_tests, top_n, agent_id, duration_ms, help,
-        capture_command, hook, all, since, brief, write, worktree, default_worktree, extra, no_project,
+        command,
+        project_dir,
+        storage_dir,
+        json,
+        positionals,
+        host,
+        port,
+        ttl,
+        purpose,
+        test_command,
+        force,
+        working_tree,
+        auto_update,
+        no_auto_update,
+        limit,
+        shard,
+        directory,
+        git_ref,
+        depth,
+        kind,
+        passed,
+        coverage_mode,
+        proximity_adjustment,
+        exclude_new_file_boost,
+        allow_repo_extractor,
+        once,
+        interval_secs,
+        functions,
+        fallback,
+        unit,
+        min_count,
+        no_exclude_tests,
+        top_n,
+        agent_id,
+        duration_ms,
+        help,
+        capture_command,
+        hook,
+        all,
+        since,
+        brief,
+        write,
+        worktree,
+        default_worktree,
+        extra,
+        no_project,
     })
 }
 
@@ -358,17 +469,37 @@ pub fn run(args: &Args) -> Result<i32, String> {
                 eprintln!("Error: {msg}");
                 return Ok(1);
             }
-            crate::http::serve(&args.project_dir, args.storage_dir.as_deref(), args.default_worktree.as_deref(), &args.host, args.port)?;
+            crate::http::serve(
+                &args.project_dir,
+                args.storage_dir.as_deref(),
+                args.default_worktree.as_deref(),
+                &args.host,
+                args.port,
+            )?;
             return Ok(0);
         }
         "serve-mcp" | "mcp" => {
-            let project = args.no_project.is_none().then_some(args.project_dir.as_path());
-            crate::mcp::serve(project, &args.project_dir, args.storage_dir.as_deref(), args.default_worktree.as_deref())?;
+            let project = args
+                .no_project
+                .is_none()
+                .then_some(args.project_dir.as_path());
+            crate::mcp::serve(
+                project,
+                &args.project_dir,
+                args.storage_dir.as_deref(),
+                args.default_worktree.as_deref(),
+            )?;
             return Ok(0);
         }
         "help" => {
             return Ok(match args.positionals.first() {
-                Some(cmd) => if crate::cli_text::command_help(cmd) { 0 } else { 2 },
+                Some(cmd) => {
+                    if crate::cli_text::command_help(cmd) {
+                        0
+                    } else {
+                        2
+                    }
+                }
                 None => {
                     help();
                     0
@@ -376,10 +507,16 @@ pub fn run(args: &Args) -> Result<i32, String> {
             });
         }
         // A hook reads the payload's cwd, and hook-install only writes a settings file.
-        cmd if args.no_project.is_some() && !matches!(cmd, "capture" | "hook-install") && crate::cli_text::command_entry(cmd).is_some() => {
+        cmd if args.no_project.is_some()
+            && !matches!(cmd, "capture" | "hook-install")
+            && crate::cli_text::command_entry(cmd).is_some() =>
+        {
             let body = Value::object(vec![
                 ("status".into(), Value::String("error".into())),
-                ("message".into(), Value::String(args.no_project.clone().unwrap_or_default())),
+                (
+                    "message".into(),
+                    Value::String(args.no_project.clone().unwrap_or_default()),
+                ),
             ]);
             if args.json {
                 emit(true, cmd, &body)?;
@@ -397,7 +534,10 @@ pub fn run(args: &Args) -> Result<i32, String> {
         _ => {}
     }
     if crate::cli_text::command_entry(&args.command).is_none() {
-        eprintln!("Error: unknown command '{}'. Run `chisel --help` for the command list.", args.command);
+        eprintln!(
+            "Error: unknown command '{}'. Run `chisel --help` for the command list.",
+            args.command
+        );
         return Ok(2);
     }
     let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
@@ -412,7 +552,11 @@ pub fn run(args: &Args) -> Result<i32, String> {
     let call_args = call_args(args);
     let mut result = engine.dispatch(&tool, &call_args)?;
     if tool == "start_job" && result.get("status").and_then(|v| v.as_str()) == Some("queued") {
-        if let Some(id) = result.get("job_id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+        if let Some(id) = result
+            .get("job_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+        {
             result = wait_for_job(&mut engine, &id);
         }
     }
@@ -447,16 +591,27 @@ fn call_args(args: &Args) -> Value {
                 pairs.push(("file_path".into(), Value::String(first.clone())));
             }
             "impact" => {
-                pairs.push(("files".into(), Value::Array(args.positionals.iter().cloned().map(Value::String).collect())));
+                pairs.push((
+                    "files".into(),
+                    Value::Array(
+                        args.positionals
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                ));
             }
             "record-result" => {
                 pairs.push(("test_id".into(), Value::String(first.clone())));
                 let outcome = args.passed.or_else(|| {
-                    args.positionals.get(1).and_then(|flag| match flag.as_str() {
-                        "true" | "1" | "passed" | "PASSED" => Some(true),
-                        "false" | "0" | "failed" | "FAILED" => Some(false),
-                        _ => None,
-                    })
+                    args.positionals
+                        .get(1)
+                        .and_then(|flag| match flag.as_str() {
+                            "true" | "1" | "passed" | "PASSED" => Some(true),
+                            "false" | "0" | "failed" | "FAILED" => Some(false),
+                            _ => None,
+                        })
                 });
                 if let Some(passed) = outcome {
                     pairs.push(("passed".into(), Value::Bool(passed)));
@@ -486,7 +641,16 @@ fn call_args(args: &Args) -> Value {
                 pairs.push(("id".into(), Value::String(first.clone())));
             }
             "check-locks" => {
-                pairs.push(("file_paths".into(), Value::Array(args.positionals.iter().cloned().map(Value::String).collect())));
+                pairs.push((
+                    "file_paths".into(),
+                    Value::Array(
+                        args.positionals
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                ));
             }
             _ => {}
         }
@@ -530,20 +694,37 @@ fn call_args(args: &Args) -> Value {
         pairs.push(("depth".into(), Value::Int(depth)));
     }
     if let Some(worktree) = &args.worktree {
-        let path = if worktree.is_absolute() { worktree.clone() } else { env::current_dir().map(|d| d.join(worktree)).unwrap_or_else(|_| worktree.clone()) };
-        pairs.push(("worktree_root".into(), Value::String(path.to_string_lossy().into_owned())));
+        let path = if worktree.is_absolute() {
+            worktree.clone()
+        } else {
+            env::current_dir()
+                .map(|d| d.join(worktree))
+                .unwrap_or_else(|_| worktree.clone())
+        };
+        pairs.push((
+            "worktree_root".into(),
+            Value::String(path.to_string_lossy().into_owned()),
+        ));
     }
 
     if let Some(kind) = &args.kind {
         pairs.push(("kind".into(), Value::String(kind.clone())));
     } else if args.command == "start-job" {
-        if let Some(kind) = args.positionals.iter().find(|p| *p == "analyze" || *p == "update") {
+        if let Some(kind) = args
+            .positionals
+            .iter()
+            .find(|p| *p == "analyze" || *p == "update")
+        {
             if !pairs.iter().any(|(k, _)| k == "kind") {
                 pairs.push(("kind".into(), Value::String(kind.clone())));
             }
         }
         if args.command == "start-job" {
-            if let Some(dir) = args.positionals.iter().find(|p| *p != "analyze" && *p != "update") {
+            if let Some(dir) = args
+                .positionals
+                .iter()
+                .find(|p| *p != "analyze" && *p != "update")
+            {
                 pairs.push(("directory".into(), Value::String(dir.clone())));
             }
         }
@@ -558,7 +739,10 @@ fn call_args(args: &Args) -> Value {
         pairs.push(("exclude_new_file_boost".into(), Value::Bool(true)));
     }
     if !args.functions.is_empty() {
-        pairs.push(("functions".into(), Value::Array(args.functions.iter().cloned().map(Value::String).collect())));
+        pairs.push((
+            "functions".into(),
+            Value::Array(args.functions.iter().cloned().map(Value::String).collect()),
+        ));
     }
     if args.fallback {
         pairs.push(("fallback_to_all".into(), Value::Bool(true)));
@@ -602,7 +786,10 @@ fn emit(json_output: bool, command: &str, result: &Value) -> Result<(), String> 
         return Ok(());
     }
     if let Some(status) = result.get("status").and_then(|v| v.as_str()) {
-        if matches!(status, "no_data" | "no_changes" | "no_edges" | "git_error" | "stale_db" | "error") {
+        if matches!(
+            status,
+            "no_data" | "no_changes" | "no_edges" | "git_error" | "stale_db" | "error"
+        ) {
             if let Some(msg) = result.get("message").and_then(|v| v.as_str()) {
                 println!("{msg}");
             }
@@ -620,7 +807,6 @@ fn emit(json_output: bool, command: &str, result: &Value) -> Result<(), String> 
     }
     crate::cli_text::render(command, result)
 }
-
 
 fn worktree_fingerprint(dir: &PathBuf) -> Result<String, String> {
     let status = Command::new("git")
@@ -663,8 +849,14 @@ fn watch(args: &Args) -> Result<i32, String> {
     let mut previous = worktree_fingerprint(&args.project_dir)?;
     let ready = Value::object(vec![
         ("status".into(), Value::String("watching".into())),
-        ("interval_secs".into(), Value::Int(args.interval_secs as i64)),
-        ("watcher".into(), Value::String(crate::fswatch::backend_name().into())),
+        (
+            "interval_secs".into(),
+            Value::Int(args.interval_secs as i64),
+        ),
+        (
+            "watcher".into(),
+            Value::String(crate::fswatch::backend_name().into()),
+        ),
     ]);
     emit(args.json, "watch", &ready)?;
     let _ = io::stdout().flush();
@@ -701,9 +893,7 @@ fn watch(args: &Args) -> Result<i32, String> {
                 }
             }
         } else if args.once {
-            let quiet = Value::object(vec![
-                ("status".into(), Value::String("no_changes".into())),
-            ]);
+            let quiet = Value::object(vec![("status".into(), Value::String("no_changes".into()))]);
             emit(args.json, "watch", &quiet)?;
             let _ = io::stdout().flush();
             return Ok(0);
@@ -712,7 +902,10 @@ fn watch(args: &Args) -> Result<i32, String> {
 }
 
 pub fn argv_is_mcp_binary(argv0: &str) -> bool {
-    std::path::Path::new(argv0).file_stem().and_then(|s| s.to_str()) == Some("chisel-mcp")
+    std::path::Path::new(argv0)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        == Some("chisel-mcp")
 }
 
 pub fn version() {
@@ -758,14 +951,23 @@ fn migrate(args: &Args) -> Result<i32, String> {
         let candidates = [
             args.project_dir.join("chisel.db"),
             args.project_dir.join(".chisel").join("chisel.db"),
-            args.storage_dir.clone().unwrap_or_else(|| args.project_dir.join(".chisel")).join("chisel.db"),
+            args.storage_dir
+                .clone()
+                .unwrap_or_else(|| args.project_dir.join(".chisel"))
+                .join("chisel.db"),
         ];
         match candidates.into_iter().find(|p| p.is_file()) {
             Some(path) => path,
             None => {
                 let body = Value::object(vec![
                     ("status".into(), Value::String("error".into())),
-                    ("message".into(), Value::String("No chisel.db found. Pass the path: chisel migrate path/to/chisel.db".into())),
+                    (
+                        "message".into(),
+                        Value::String(
+                            "No chisel.db found. Pass the path: chisel migrate path/to/chisel.db"
+                                .into(),
+                        ),
+                    ),
                 ]);
                 emit(args.json, "migrate", &body)?;
                 return Ok(1);
@@ -780,7 +982,9 @@ fn migrate(args: &Args) -> Result<i32, String> {
 
 pub fn help() {
     println!("Chisel — test impact analysis: which tests to run after an edit");
-    println!("usage: chisel [--json] [--version] [--project-dir DIR] [--storage-dir DIR] <command> ...");
+    println!(
+        "usage: chisel [--json] [--version] [--project-dir DIR] [--storage-dir DIR] <command> ..."
+    );
     println!("After editing: `chisel diff-impact` (committed work too: `--since main`; another worktree: `--worktree PATH`).");
     let mut line = String::from("commands:");
     for (name, _, _) in crate::cli_text::COMMANDS {
@@ -792,5 +996,7 @@ pub fn help() {
         line.push_str(name);
     }
     println!("{line}");
-    println!("Run `chisel <command> --help` for one command. Exit codes: 0 answered, 1 error, 2 usage.");
+    println!(
+        "Run `chisel <command> --help` for one command. Exit codes: 0 answered, 1 error, 2 usage."
+    );
 }

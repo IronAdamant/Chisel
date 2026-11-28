@@ -11,14 +11,27 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 fn scratch(name: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let p = std::env::temp_dir().join(format!("chisel-reach-{name}-{t}-{}", N.fetch_add(1, Ordering::Relaxed)));
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!(
+        "chisel-reach-{name}-{t}-{}",
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let ok = Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_DATE", "2024-03-01T00:00:00+00:00").env("GIT_COMMITTER_DATE", "2024-03-01T00:00:00+00:00").status().unwrap().success();
+    let ok = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_DATE", "2024-03-01T00:00:00+00:00")
+        .env("GIT_COMMITTER_DATE", "2024-03-01T00:00:00+00:00")
+        .status()
+        .unwrap()
+        .success();
     assert!(ok, "git {args:?}");
 }
 
@@ -35,9 +48,18 @@ fn chisel(dir: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
-    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 const GEOM: &str = "use base::math::Vec3;
@@ -96,7 +118,12 @@ fn workspace() -> PathBuf {
         std::fs::write(path, t).unwrap();
     }
     git(&dir, &["init", "-q", "-b", "main"]);
-    for (k, v) in [("user.email", "a@example.com"), ("user.name", "Ann"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+    for (k, v) in [
+        ("user.email", "a@example.com"),
+        ("user.name", "Ann"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
         git(&dir, &["config", k, v]);
     }
     git(&dir, &["add", "-A"]);
@@ -108,7 +135,14 @@ fn workspace() -> PathBuf {
 
 fn edges_of(dir: &Path, test: &str) -> Vec<String> {
     let store = Store::open(&dir.join(".chisel")).unwrap();
-    let file_of = |id: &str| store.unit_by_id(id).and_then(|u| u.get("file_path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let file_of = |id: &str| {
+        store
+            .unit_by_id(id)
+            .and_then(|u| u.get("file_path"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
     let mut out: Vec<String> = store
         .rows("test_edges")
         .iter()
@@ -131,13 +165,25 @@ fn a_rust_test_links_only_to_crates_it_can_reach() {
     let dir = workspace();
     let edges = edges_of(&dir, "crates/locus/src/geom.rs:faces_away");
     // Same-file helpers it calls, and Vec3::new in the crate it depends on.
-    assert!(edges.contains(&"crates/locus/src/geom.rs:generator".to_string()), "{edges:?}");
-    assert!(edges.contains(&"crates/base/src/math.rs:new".to_string()), "{edges:?}");
+    assert!(
+        edges.contains(&"crates/locus/src/geom.rs:generator".to_string()),
+        "{edges:?}"
+    );
+    assert!(
+        edges.contains(&"crates/base/src/math.rs:new".to_string()),
+        "{edges:?}"
+    );
     // Not `far` (no dependency path), not base's Cell (the test's Cell is std's), not `front`
     // (only in a string literal).
     for e in &edges {
-        assert!(!e.starts_with("crates/far/"), "far is not a dependency of locus: {edges:?}");
-        assert!(!e.starts_with("crates/base/src/cell.rs"), "Cell is imported from std: {edges:?}");
+        assert!(
+            !e.starts_with("crates/far/"),
+            "far is not a dependency of locus: {edges:?}"
+        );
+        assert!(
+            !e.starts_with("crates/base/src/cell.rs"),
+            "Cell is imported from std: {edges:?}"
+        );
     }
 }
 
@@ -146,16 +192,39 @@ fn suspects_come_only_from_reachable_crates() {
     let dir = workspace();
     let (code, out, err) = chisel(&dir, &["capture", "--command", "cargo test"], RUN_OK);
     assert_eq!((code, out.as_str()), (0, ""), "{err}");
-    std::fs::write(dir.join("crates/locus/src/geom.rs"), GEOM.replace("x * 2.0", "x * 2.0 + 1.0")).unwrap();
+    std::fs::write(
+        dir.join("crates/locus/src/geom.rs"),
+        GEOM.replace("x * 2.0", "x * 2.0 + 1.0"),
+    )
+    .unwrap();
     // Recent edits in an unreachable crate must not rank as suspects either.
-    std::fs::write(dir.join("crates/far/src/stream.rs"), "pub fn front() -> u8 {\n    1\n}\n").unwrap();
+    std::fs::write(
+        dir.join("crates/far/src/stream.rs"),
+        "pub fn front() -> u8 {\n    1\n}\n",
+    )
+    .unwrap();
     let (_, line, _) = chisel(&dir, &["capture", "--command", "cargo test"], RUN_FAIL);
-    assert!(line.contains("new I1 crates/locus/src/geom.rs:faces_away"), "{line}");
+    assert!(
+        line.contains("new I1 crates/locus/src/geom.rs:faces_away"),
+        "{line}"
+    );
     let issue: Value = json::parse(&chisel(&dir, &["issue", "I1", "--json"], "").1).unwrap();
     let suspects = issue.get("suspects").and_then(|v| v.as_array()).unwrap();
-    let files: Vec<&str> = suspects.iter().filter_map(|s| s.get("file").and_then(|v| v.as_str())).collect();
-    assert_eq!(suspects[0].get("unit").and_then(|v| v.as_str()), Some("yaw_toward"), "{suspects:?}");
-    assert!(files.iter().all(|f| !f.starts_with("crates/far/") && *f != "crates/base/src/cell.rs"), "{files:?}");
+    let files: Vec<&str> = suspects
+        .iter()
+        .filter_map(|s| s.get("file").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(
+        suspects[0].get("unit").and_then(|v| v.as_str()),
+        Some("yaw_toward"),
+        "{suspects:?}"
+    );
+    assert!(
+        files
+            .iter()
+            .all(|f| !f.starts_with("crates/far/") && *f != "crates/base/src/cell.rs"),
+        "{files:?}"
+    );
 }
 
 fn impact(dir: &Path, depth: Option<&str>) -> Vec<(String, String)> {
@@ -170,7 +239,18 @@ fn impact(dir: &Path, depth: Option<&str>) -> Vec<(String, String)> {
         .and_then(|i| i.as_array())
         .unwrap_or_else(|| panic!("{out}"))
         .iter()
-        .map(|r| (r.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(), r.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string()))
+        .map(|r| {
+            (
+                r.get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                r.get("source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
         // Every file shares the one commit, so co-change rows appear too; they are not under test.
         .filter(|(_, source)| source != "co_change")
         .collect()
@@ -179,15 +259,39 @@ fn impact(dir: &Path, depth: Option<&str>) -> Vec<(String, String)> {
 #[test]
 fn diff_impact_depth_adds_callers_tests_after_direct_hits() {
     let dir = workspace();
-    std::fs::write(dir.join("crates/locus/src/geom.rs"), GEOM.replace("x * 2.0", "x * 2.0 + 1.0")).unwrap();
+    std::fs::write(
+        dir.join("crates/locus/src/geom.rs"),
+        GEOM.replace("x * 2.0", "x * 2.0 + 1.0"),
+    )
+    .unwrap();
     // Depth 1: only the test that calls yaw_toward itself.
-    assert_eq!(impact(&dir, Some("1")), vec![("yaw_is_doubled".to_string(), "direct".to_string())]);
+    assert_eq!(
+        impact(&dir, Some("1")),
+        vec![("yaw_is_doubled".to_string(), "direct".to_string())]
+    );
     // Depth 2: faces_away calls aligned (through generator), which calls yaw_toward. Direct first.
     let two = impact(&dir, Some("2"));
-    assert_eq!(two, vec![("yaw_is_doubled".to_string(), "direct".to_string()), ("faces_away".to_string(), "call_graph".to_string())]);
+    assert_eq!(
+        two,
+        vec![
+            ("yaw_is_doubled".to_string(), "direct".to_string()),
+            ("faces_away".to_string(), "call_graph".to_string())
+        ]
+    );
     let (_, out, _) = chisel(&dir, &["diff-impact", "--json", "--depth", "2"], "");
-    assert!(out.contains("calls aligned, which reaches the changed yaw_toward (1 call away)"), "{out}");
+    assert!(
+        out.contains("calls aligned, which reaches the changed yaw_toward (1 call away)"),
+        "{out}"
+    );
     // The default matches the documented one.
     let default = impact(&dir, None);
-    assert_eq!(default.len(), if chisel::engine::DEFAULT_IMPACT_DEPTH >= 2 { 2 } else { 1 }, "{default:?}");
+    assert_eq!(
+        default.len(),
+        if chisel::engine::DEFAULT_IMPACT_DEPTH >= 2 {
+            2
+        } else {
+            1
+        },
+        "{default:?}"
+    );
 }

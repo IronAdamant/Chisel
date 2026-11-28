@@ -10,14 +10,21 @@ fn bin() -> &'static str {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("chisel-{name}-{n}"));
     fs::create_dir_all(&p).unwrap();
     p
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git").args(args).current_dir(dir).status().unwrap();
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
     assert!(status.success(), "git {args:?}");
 }
 
@@ -47,7 +54,11 @@ fn write_fixture(dir: &Path) {
     git(dir, &["config", "core.autocrlf", "false"]);
     for (date, msg, paths) in [
         ("2024-01-15T12:00:00+00:00", "init", vec!["."]),
-        ("2024-02-15T12:00:00+00:00", "touch", vec!["src/calc.py", "src/extra.py"]),
+        (
+            "2024-02-15T12:00:00+00:00",
+            "touch",
+            vec!["src/calc.py", "src/extra.py"],
+        ),
     ] {
         if msg == "touch" {
             let p = dir.join("src/calc.py");
@@ -59,7 +70,16 @@ fn write_fixture(dir: &Path) {
             t.push('\n');
             fs::write(&p, t).unwrap();
         }
-        git(dir, &["add", "src/calc.py", "src/extra.py", "tests/test_calc.py", ".gitignore"]);
+        git(
+            dir,
+            &[
+                "add",
+                "src/calc.py",
+                "src/extra.py",
+                "tests/test_calc.py",
+                ".gitignore",
+            ],
+        );
         let status = Command::new("git")
             .args(["commit", "-m", msg])
             .env("GIT_AUTHOR_DATE", date)
@@ -107,7 +127,11 @@ fn run(bin: &str, dir: &Path, storage: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{bin} {args:?} stderr {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{bin} {args:?} stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -126,8 +150,18 @@ fn expect(actual: &str, fixture: &str) {
     // 0.24.0: diff_impact's rows sit under `items` beside `run`, the command that runs them
     // (CHANGELOG 0.24.0). The rows themselves still match the oracle.
     if fixture == "diff-impact" {
-        let run = got.get("run").and_then(|v| v.as_array()).map(|a| a.to_vec()).unwrap_or_default();
-        assert_eq!(run, vec![chisel::json::Value::String("pytest tests/test_calc.py::test_add tests/test_calc.py::test_sub".into())], "{actual}");
+        let run = got
+            .get("run")
+            .and_then(|v| v.as_array())
+            .map(|a| a.to_vec())
+            .unwrap_or_default();
+        assert_eq!(
+            run,
+            vec![chisel::json::Value::String(
+                "pytest tests/test_calc.py::test_add tests/test_calc.py::test_sub".into()
+            )],
+            "{actual}"
+        );
         got = got.get("items").cloned().unwrap_or(got);
     }
     let want = match fixture {
@@ -146,18 +180,49 @@ fn read_tools_match_python_oracle() {
     let analyze = run(bin(), &dir, &store, &["analyze", "."]);
     expect(&analyze, "analyze");
     expect(&run(bin(), &dir, &store, &["risk-map"]), "risk-map");
-    expect(&run(bin(), &dir, &store, &["suggest-tests", "src/calc.py"]), "suggest-tests");
-    expect(&run(bin(), &dir, &store, &["ownership", "src/calc.py"]), "ownership");
-    expect(&run(bin(), &dir, &store, &["who-reviews", "src/calc.py"]), "who-reviews");
-    expect(&run(bin(), &dir, &store, &["coupling", "src/extra.py"]), "coupling");
-    expect(&run(bin(), &dir, &store, &["history", "src/calc.py"]), "history");
+    expect(
+        &run(bin(), &dir, &store, &["suggest-tests", "src/calc.py"]),
+        "suggest-tests",
+    );
+    expect(
+        &run(bin(), &dir, &store, &["ownership", "src/calc.py"]),
+        "ownership",
+    );
+    expect(
+        &run(bin(), &dir, &store, &["who-reviews", "src/calc.py"]),
+        "who-reviews",
+    );
+    expect(
+        &run(bin(), &dir, &store, &["coupling", "src/extra.py"]),
+        "coupling",
+    );
+    expect(
+        &run(bin(), &dir, &store, &["history", "src/calc.py"]),
+        "history",
+    );
     expect(&run(bin(), &dir, &store, &["test-gaps"]), "test-gaps");
     expect(&run(bin(), &dir, &store, &["triage"]), "triage");
-    let acquired = run(bin(), &dir, &store, &["acquire-lock", "src/calc.py", "agent-a"]);
+    let acquired = run(
+        bin(),
+        &dir,
+        &store,
+        &["acquire-lock", "src/calc.py", "agent-a"],
+    );
     assert!(acquired.contains("\"acquired\": true"), "{acquired}");
     assert!(acquired.contains("\"holder\": null"), "{acquired}");
-    expect(&run(bin(), &dir, &store, &["release-lock", "src/calc.py", "agent-a"]), "release-lock");
-    expect(&run(bin(), &dir, &store, &["check-lock", "src/calc.py"]), "check-lock");
+    expect(
+        &run(
+            bin(),
+            &dir,
+            &store,
+            &["release-lock", "src/calc.py", "agent-a"],
+        ),
+        "release-lock",
+    );
+    expect(
+        &run(bin(), &dir, &store, &["check-lock", "src/calc.py"]),
+        "check-lock",
+    );
     let calc = dir.join("src/calc.py");
     let mut text = fs::read_to_string(&calc).unwrap();
     text = text.replace("return a - b", "return a - b  # changed");
@@ -197,7 +262,12 @@ fn run_records_pytest_and_forwards_exit_code() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1), "stderr {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stats = run(bin(), &dir, &store, &["stats"]);
     assert!(stats.contains("\"passed\": 1"), "{stats}");
     assert!(stats.contains("\"failed\": 1"), "{stats}");

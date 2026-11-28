@@ -15,9 +15,17 @@ use std::path::Path;
 /// crate root cargo named) or, when the output named none, from every crate root in `crates`
 /// (crate folders, `""` for the project root): `src/lib.rs`, `src/main.rs`, `tests/*.rs`.
 /// `None` unless exactly one file defines the function.
-pub(super) fn derived_id(project: &Path, name: &str, root: Option<&str>, crates: &BTreeSet<String>) -> Option<String> {
+pub(super) fn derived_id(
+    project: &Path,
+    name: &str,
+    root: Option<&str>,
+    crates: &BTreeSet<String>,
+) -> Option<String> {
     let segments: Vec<&str> = name.split("::").collect();
-    if segments.iter().any(|s| s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    {
         return None;
     }
     let (func, mods) = segments.split_last()?;
@@ -36,13 +44,20 @@ pub(super) fn derived_id(project: &Path, name: &str, root: Option<&str>, crates:
     if found.len() != 1 {
         return None;
     }
-    found.into_iter().next().map(|file| format!("{file}:{func}"))
+    found
+        .into_iter()
+        .next()
+        .map(|file| format!("{file}:{func}"))
 }
 
 fn crate_roots(project: &Path, crates: &BTreeSet<String>) -> Vec<String> {
     let mut out = Vec::new();
     for dir in crates {
-        let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
         for f in ["src/lib.rs", "src/main.rs"] {
             if project.join(format!("{prefix}{f}")).is_file() {
                 out.push(format!("{prefix}{f}"));
@@ -52,7 +67,12 @@ fn crate_roots(project: &Path, crates: &BTreeSet<String>) -> Vec<String> {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| e.file_name().to_str().filter(|n| n.ends_with(".rs")).map(|n| format!("{prefix}tests/{n}")))
+            .filter_map(|e| {
+                e.file_name()
+                    .to_str()
+                    .filter(|n| n.ends_with(".rs"))
+                    .map(|n| format!("{prefix}tests/{n}"))
+            })
             .collect();
         tests.sort();
         out.extend(tests);
@@ -94,10 +114,16 @@ fn join(dir: &str, rest: &str) -> String {
 
 /// `fn <name>` followed by `(` or `<` somewhere in the file.
 fn defines_fn(project: &Path, file: &str, name: &str) -> bool {
-    let Ok(text) = fs::read_to_string(project.join(file)) else { return false };
+    let Ok(text) = fs::read_to_string(project.join(file)) else {
+        return false;
+    };
     let mut rest = text.as_str();
     while let Some(at) = rest.find("fn ") {
-        let before_ok = at == 0 || !rest[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let before_ok = at == 0
+            || !rest[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
         let after = rest[at + 3..].trim_start();
         if before_ok {
             if let Some(tail) = after.strip_prefix(name) {
@@ -116,8 +142,12 @@ mod tests {
     use super::*;
 
     fn tree(files: &[(&str, &str)]) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("chisel-rust-tests-{}-{nanos}", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("chisel-rust-tests-{}-{nanos}", std::process::id()));
         for (path, text) in files {
             let p = dir.join(path);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -136,17 +166,35 @@ mod tests {
             ("src/lib.rs", "#[cfg(test)]\nmod tests;\npub fn add() {}\n"),
             ("src/tests/mod.rs", "mod recursive;\n"),
             ("src/tests/recursive.rs", "#[test]\nfn walks() {}\n"),
-            ("src/util.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn inline_one() {}\n}\n"),
+            (
+                "src/util.rs",
+                "#[cfg(test)]\nmod tests {\n    #[test]\n    fn inline_one() {}\n}\n",
+            ),
         ]);
         let none = crates(&[""]);
-        assert_eq!(derived_id(&dir, "tests::recursive::walks", Some("src/lib.rs"), &none).as_deref(), Some("src/tests/recursive.rs:walks"));
+        assert_eq!(
+            derived_id(&dir, "tests::recursive::walks", Some("src/lib.rs"), &none).as_deref(),
+            Some("src/tests/recursive.rs:walks")
+        );
         // No `Running` line (stdout and stderr read separately): the crate roots are tried.
-        assert_eq!(derived_id(&dir, "tests::recursive::walks", None, &none).as_deref(), Some("src/tests/recursive.rs:walks"));
+        assert_eq!(
+            derived_id(&dir, "tests::recursive::walks", None, &none).as_deref(),
+            Some("src/tests/recursive.rs:walks")
+        );
         // An inline `mod tests` stays in its file.
-        assert_eq!(derived_id(&dir, "util::tests::inline_one", None, &none).as_deref(), Some("src/util.rs:inline_one"));
+        assert_eq!(
+            derived_id(&dir, "util::tests::inline_one", None, &none).as_deref(),
+            Some("src/util.rs:inline_one")
+        );
         // Nothing defines it: no guess.
-        assert_eq!(derived_id(&dir, "tests::recursive::missing", None, &none), None);
-        assert_eq!(derived_id(&dir, "tests::recursive::walks", Some("Cargo.toml"), &none), None);
+        assert_eq!(
+            derived_id(&dir, "tests::recursive::missing", None, &none),
+            None
+        );
+        assert_eq!(
+            derived_id(&dir, "tests::recursive::walks", Some("Cargo.toml"), &none),
+            None
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -155,14 +203,26 @@ mod tests {
         let dir = tree(&[
             ("crates/a/src/lib.rs", "mod deep;\n"),
             ("crates/a/src/deep/mod.rs", "#[test]\nfn deep_test() {}\n"),
-            ("crates/a/tests/it.rs", "mod sub;\n#[test]\nfn top_level() {}\n"),
+            (
+                "crates/a/tests/it.rs",
+                "mod sub;\n#[test]\nfn top_level() {}\n",
+            ),
             ("crates/a/tests/sub.rs", "#[test]\nfn in_sub() {}\n"),
             ("crates/b/tests/other.rs", "#[test]\nfn top_level() {}\n"),
         ]);
         let ws = crates(&["crates/a", "crates/b"]);
-        assert_eq!(derived_id(&dir, "deep::deep_test", None, &ws).as_deref(), Some("crates/a/src/deep/mod.rs:deep_test"));
-        assert_eq!(derived_id(&dir, "sub::in_sub", Some("crates/a/tests/it.rs"), &ws).as_deref(), Some("crates/a/tests/sub.rs:in_sub"));
-        assert_eq!(derived_id(&dir, "top_level", Some("crates/a/tests/it.rs"), &ws).as_deref(), Some("crates/a/tests/it.rs:top_level"));
+        assert_eq!(
+            derived_id(&dir, "deep::deep_test", None, &ws).as_deref(),
+            Some("crates/a/src/deep/mod.rs:deep_test")
+        );
+        assert_eq!(
+            derived_id(&dir, "sub::in_sub", Some("crates/a/tests/it.rs"), &ws).as_deref(),
+            Some("crates/a/tests/sub.rs:in_sub")
+        );
+        assert_eq!(
+            derived_id(&dir, "top_level", Some("crates/a/tests/it.rs"), &ws).as_deref(),
+            Some("crates/a/tests/it.rs:top_level")
+        );
         // Two files define it and the output named neither: ambiguous, so no guess.
         assert_eq!(derived_id(&dir, "top_level", None, &ws), None);
         let _ = fs::remove_dir_all(dir);

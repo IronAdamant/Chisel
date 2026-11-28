@@ -4,34 +4,90 @@ use crate::json::{self, Value};
 
 pub fn render(command: &str, result: &Value) -> Result<(), String> {
     match command {
-        "impact" | "diff-impact" => print_list(result, "No impacted tests found.", if command == "impact" { "Impacted tests:" } else { "Impacted tests from diff:" }, |item| {
-            format!("{}  ({})", item.get("test_id").and_then(|v| v.as_str()).unwrap_or(""), item.get("reason").and_then(|v| v.as_str()).unwrap_or(""))
-        }),
+        "impact" | "diff-impact" => print_list(
+            result,
+            "No impacted tests found.",
+            if command == "impact" {
+                "Impacted tests:"
+            } else {
+                "Impacted tests from diff:"
+            },
+            |item| {
+                format!(
+                    "{}  ({})",
+                    item.get("test_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    item.get("reason").and_then(|v| v.as_str()).unwrap_or("")
+                )
+            },
+        ),
         "suggest-tests" => render_suggest(result),
         "churn" => render_churn(result),
         "ownership" => print_list(result, "No ownership data.", "Ownership:", |item| {
-            format!("{}: {}", item.get("author").and_then(|v| v.as_str()).unwrap_or(""), scalar(item.get("percentage")))
+            format!(
+                "{}: {}",
+                item.get("author").and_then(|v| v.as_str()).unwrap_or(""),
+                scalar(item.get("percentage"))
+            )
         }),
         "coupling" => render_coupling(result),
         "risk-map" => render_risk(result),
         "stale-tests" => print_list(result, "No stale tests found.", "Stale tests:", |item| {
-            format!("{}  ({})", item.get("test_id").and_then(|v| v.as_str()).unwrap_or(""), item.get("edge_type").and_then(|v| v.as_str()).unwrap_or(""))
+            format!(
+                "{}  ({})",
+                item.get("test_id").and_then(|v| v.as_str()).unwrap_or(""),
+                item.get("edge_type").and_then(|v| v.as_str()).unwrap_or("")
+            )
         }),
         "history" => print_list(result, "No history found.", "History:", |item| {
             let hash = item.get("hash").and_then(|v| v.as_str()).unwrap_or("");
             let short = hash.get(..8).unwrap_or(hash);
-            format!("{short}  {}  {}  {}", scalar(item.get("date")), scalar(item.get("author")), scalar(item.get("message")))
+            format!(
+                "{short}  {}  {}  {}",
+                scalar(item.get("date")),
+                scalar(item.get("author")),
+                scalar(item.get("message"))
+            )
         }),
-        "who-reviews" => print_list(result, "No reviewer suggestions.", "Suggested reviewers:", |item| {
-            format!("{}: {}% ({} commits, {}d ago)", scalar(item.get("author")), scalar(item.get("percentage")), scalar(item.get("recent_commits")), scalar(item.get("days_since_last_commit")))
-        }),
-        "test-gaps" => print_list(result, "No untested code units found.", "Untested code units:", |item| {
-            format!("{}:{} ({}, lines {}-{}, churn: {})", scalar(item.get("file_path")), scalar(item.get("name")), scalar(item.get("unit_type")), scalar(item.get("line_start")), scalar(item.get("line_end")), scalar(item.get("churn_score")))
-        }),
+        "who-reviews" => print_list(
+            result,
+            "No reviewer suggestions.",
+            "Suggested reviewers:",
+            |item| {
+                format!(
+                    "{}: {}% ({} commits, {}d ago)",
+                    scalar(item.get("author")),
+                    scalar(item.get("percentage")),
+                    scalar(item.get("recent_commits")),
+                    scalar(item.get("days_since_last_commit"))
+                )
+            },
+        ),
+        "test-gaps" => print_list(
+            result,
+            "No untested code units found.",
+            "Untested code units:",
+            |item| {
+                format!(
+                    "{}:{} ({}, lines {}-{}, churn: {})",
+                    scalar(item.get("file_path")),
+                    scalar(item.get("name")),
+                    scalar(item.get("unit_type")),
+                    scalar(item.get("line_start")),
+                    scalar(item.get("line_end")),
+                    scalar(item.get("churn_score"))
+                )
+            },
+        ),
         "record-result" => {
             let id = result.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
-            let passed = result.get("passed").and_then(|v| v.as_bool()).unwrap_or(false);
-            println!("Recorded: {id} — {}", if passed { "PASSED" } else { "FAILED" });
+            let passed = result
+                .get("passed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            println!(
+                "Recorded: {id} — {}",
+                if passed { "PASSED" } else { "FAILED" }
+            );
         }
         "triage" => render_triage(result),
         "analyze" | "update" | "stats" | "start-job" | "job-status" | "cancel-job" | "migrate" => {
@@ -51,7 +107,8 @@ pub fn render(command: &str, result: &Value) -> Result<(), String> {
                 }
             }
         }
-        "acquire-lock" | "release-lock" | "refresh-lock" | "check-lock" | "check-locks" | "list-locks" => render_lock(command, result),
+        "acquire-lock" | "release-lock" | "refresh-lock" | "check-lock" | "check-locks"
+        | "list-locks" => render_lock(command, result),
         _ => println!("{}", json::to_string_pretty(result).map_err(|e| e.message)?),
     }
     Ok(())
@@ -67,14 +124,22 @@ fn render_suggest(result: &Value) {
             println!("\n{file}:");
             if let Some(rows) = items.as_array() {
                 for item in rows {
-                    println!("  {}  (score: {})", scalar(item.get("name")), scalar(item.get("relevance")));
+                    println!(
+                        "  {}  (score: {})",
+                        scalar(item.get("name")),
+                        scalar(item.get("relevance"))
+                    );
                 }
             }
         }
         return;
     }
     print_list(result, "No test suggestions.", "Suggested tests:", |item| {
-        format!("{}  (score: {})", scalar(item.get("name")), scalar(item.get("relevance")))
+        format!(
+            "{}  (score: {})",
+            scalar(item.get("name")),
+            scalar(item.get("relevance"))
+        )
     });
 }
 
@@ -87,7 +152,11 @@ fn render_churn(result: &Value) {
         println!("No churn data available.");
         return;
     }
-    let file = rows.first().and_then(|r| r.get("file_path")).and_then(|v| v.as_str()).unwrap_or("");
+    let file = rows
+        .first()
+        .and_then(|r| r.get("file_path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     println!("Churn stats for {file}:");
     for item in rows {
         if let Some(pairs) = item.as_object() {
@@ -100,8 +169,16 @@ fn render_churn(result: &Value) {
 }
 
 fn render_coupling(result: &Value) {
-    let cc = result.get("co_change_partners").and_then(|v| v.as_array()).map(|a| a.to_vec()).unwrap_or_default();
-    let imp = result.get("import_partners").and_then(|v| v.as_array()).map(|a| a.to_vec()).unwrap_or_default();
+    let cc = result
+        .get("co_change_partners")
+        .and_then(|v| v.as_array())
+        .map(|a| a.to_vec())
+        .unwrap_or_default();
+    let imp = result
+        .get("import_partners")
+        .and_then(|v| v.as_array())
+        .map(|a| a.to_vec())
+        .unwrap_or_default();
     if cc.is_empty() && imp.is_empty() {
         println!("No coupling data.");
         return;
@@ -109,7 +186,11 @@ fn render_coupling(result: &Value) {
     if !cc.is_empty() {
         println!("Co-change partners:");
         for p in &cc {
-            println!("  {}  ({} co-commits)", scalar(p.get("file_b").or_else(|| p.get("file_a"))), scalar(p.get("co_commit_count")));
+            println!(
+                "  {}  ({} co-commits)",
+                scalar(p.get("file_b").or_else(|| p.get("file_a"))),
+                scalar(p.get("co_commit_count"))
+            );
         }
     }
     if !imp.is_empty() {
@@ -135,22 +216,50 @@ fn render_risk(result: &Value) {
     }
     println!("Risk map:");
     for item in files {
-        let locked = item.get("locked_by").and_then(|v| v.as_str()).map(|a| format!("  locked by {a}")).unwrap_or_default();
-        println!("  {}: {}{locked}", scalar(item.get("file_path")), scalar(item.get("risk_score")));
+        let locked = item
+            .get("locked_by")
+            .and_then(|v| v.as_str())
+            .map(|a| format!("  locked by {a}"))
+            .unwrap_or_default();
+        println!(
+            "  {}: {}{locked}",
+            scalar(item.get("file_path")),
+            scalar(item.get("risk_score"))
+        );
     }
-    if let Some(uniform) = result.get("_meta").and_then(|m| m.get("uniform_components")).and_then(|v| v.as_object()) {
+    if let Some(uniform) = result
+        .get("_meta")
+        .and_then(|m| m.get("uniform_components"))
+        .and_then(|v| v.as_object())
+    {
         if !uniform.is_empty() {
             println!("\nDiagnostics (uniform components — not differentiating):");
             for (comp, info) in uniform {
-                println!("  {comp}: {}", info.get("reason").and_then(|v| v.as_str()).unwrap_or(""));
+                println!(
+                    "  {comp}: {}",
+                    info.get("reason").and_then(|v| v.as_str()).unwrap_or("")
+                );
             }
         }
     }
-    if let Some(cycles) = result.get("_meta").and_then(|m| m.get("cycles")).and_then(|v| v.as_array()) {
+    if let Some(cycles) = result
+        .get("_meta")
+        .and_then(|m| m.get("cycles"))
+        .and_then(|v| v.as_array())
+    {
         if !cycles.is_empty() {
             println!("\nImport cycles:");
             for cycle in cycles {
-                let files = cycle.get("files").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                let files = cycle
+                    .get("files")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
                 println!("  {files}");
             }
         }
@@ -166,7 +275,11 @@ fn render_triage(result: &Value) {
     println!("\nTop risk files:");
     if let Some(rows) = result.get("top_risk_files").and_then(|v| v.as_array()) {
         for row in rows {
-            println!("  {}: {}", scalar(row.get("file_path")), scalar(row.get("risk_score")));
+            println!(
+                "  {}: {}",
+                scalar(row.get("file_path")),
+                scalar(row.get("risk_score"))
+            );
         }
     }
     if let Some(gaps) = result.get("test_gaps").and_then(|v| v.as_array()) {
@@ -175,7 +288,12 @@ fn render_triage(result: &Value) {
         } else {
             println!("\nTest gaps ({}):", scalar(summary.get("total_test_gaps")));
             for gap in gaps {
-                println!("  {}:{} ({})", scalar(gap.get("file_path")), scalar(gap.get("name")), scalar(gap.get("unit_type")));
+                println!(
+                    "  {}:{} ({})",
+                    scalar(gap.get("file_path")),
+                    scalar(gap.get("name")),
+                    scalar(gap.get("unit_type"))
+                );
             }
         }
     }
@@ -183,9 +301,16 @@ fn render_triage(result: &Value) {
         if stale.is_empty() {
             println!("\nNo stale tests found.");
         } else {
-            println!("\nStale tests ({}):", scalar(summary.get("total_stale_tests")));
+            println!(
+                "\nStale tests ({}):",
+                scalar(summary.get("total_stale_tests"))
+            );
             for row in stale {
-                println!("  {}  ({})", scalar(row.get("test_id")), scalar(row.get("edge_type")));
+                println!(
+                    "  {}  ({})",
+                    scalar(row.get("test_id")),
+                    scalar(row.get("edge_type"))
+                );
             }
         }
     }
@@ -194,25 +319,54 @@ fn render_triage(result: &Value) {
 fn render_lock(command: &str, result: &Value) {
     match command {
         "list-locks" => {
-            let locks = result.get("locks").and_then(|v| v.as_array()).map(|a| a.to_vec()).unwrap_or_default();
+            let locks = result
+                .get("locks")
+                .and_then(|v| v.as_array())
+                .map(|a| a.to_vec())
+                .unwrap_or_default();
             if locks.is_empty() {
                 println!("No active locks");
             } else {
                 println!("{} active lock(s):", scalar(result.get("total")));
                 for lock in locks {
-                    let stale = if lock.get("ttl_remaining").and_then(|v| v.as_f64()).unwrap_or(0.0) < 60.0 { " (STALE)" } else { "" };
-                    println!("  {}: {} ({}s remaining){stale}", scalar(lock.get("file_path")), scalar(lock.get("agent_id")), scalar(lock.get("ttl_remaining")));
+                    let stale = if lock
+                        .get("ttl_remaining")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0)
+                        < 60.0
+                    {
+                        " (STALE)"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "  {}: {} ({}s remaining){stale}",
+                        scalar(lock.get("file_path")),
+                        scalar(lock.get("agent_id")),
+                        scalar(lock.get("ttl_remaining"))
+                    );
                 }
             }
         }
         "check-locks" => {
-            let conflicts = result.get("conflicts").and_then(|v| v.as_array()).map(|a| a.to_vec()).unwrap_or_default();
+            let conflicts = result
+                .get("conflicts")
+                .and_then(|v| v.as_array())
+                .map(|a| a.to_vec())
+                .unwrap_or_default();
             if conflicts.is_empty() {
-                println!("No locks on {} checked file(s)", scalar(result.get("checked")));
+                println!(
+                    "No locks on {} checked file(s)",
+                    scalar(result.get("checked"))
+                );
             } else {
                 println!("{} lock(s) found:", conflicts.len());
                 for row in conflicts {
-                    println!("  {}: {}", scalar(row.get("file_path")), scalar(row.get("holder")));
+                    println!(
+                        "  {}: {}",
+                        scalar(row.get("file_path")),
+                        scalar(row.get("holder"))
+                    );
                 }
             }
         }
@@ -259,13 +413,16 @@ fn scalar(v: Option<&Value>) -> String {
 }
 
 pub fn title_key(key: &str) -> String {
-    key.split('_').map(|w| {
-        let mut c = w.chars();
-        match c.next() {
-            None => String::new(),
-            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        }
-    }).collect::<Vec<_>>().join(" ")
+    key.split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                None => String::new(),
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Every subcommand: name, usage line, what it does. `chisel --help` lists the names and
@@ -312,7 +469,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
 
 /// `mcp` is an alias of `serve-mcp`.
 pub fn command_entry(command: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
-    let name = if command == "mcp" { "serve-mcp" } else { command };
+    let name = if command == "mcp" {
+        "serve-mcp"
+    } else {
+        command
+    };
     COMMANDS.iter().find(|(n, _, _)| *n == name)
 }
 

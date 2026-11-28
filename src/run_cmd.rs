@@ -19,7 +19,14 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
     augment(&mut cmd_args, framework);
     let mut jest_file = None;
     if framework == "jest" && !cmd_args.iter().any(|a| a == "--outputFile" || a == "-o") {
-        let path = std::env::temp_dir().join(format!("chisel-jest-{}-{}.json", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+        let path = std::env::temp_dir().join(format!(
+            "chisel-jest-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
         cmd_args.push("--outputFile".into());
         cmd_args.push(path.display().to_string());
         jest_file = Some(path);
@@ -51,13 +58,21 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
     let _ = out_thread.join();
     let _ = err_thread.join();
     let code = status.code().unwrap_or(1);
-    let stdout_text = String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
-    let stderr_text = String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    let stdout_text =
+        String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    let stderr_text =
+        String::from_utf8_lossy(&err_buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
     let combined = format!("{stdout_text}{stderr_text}");
-    let jest_text = jest_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| !t.is_empty());
+    let jest_text = jest_file
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .filter(|t| !t.is_empty());
     // Results and issues are written together, as the PostToolUse hook writes them: one
     // snapshot flush per run.
-    let parsed = crate::test_output::parse(jest_text.as_deref().unwrap_or(&combined), Some(&args.project_dir));
+    let parsed = crate::test_output::parse(
+        jest_text.as_deref().unwrap_or(&combined),
+        Some(&args.project_dir),
+    );
     if !parsed.outcomes.is_empty() {
         let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
         let summary = engine.capture(&parsed, &args.test_command.join(" "), true)?;
@@ -66,19 +81,25 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
             println!("[chisel] {line}");
         }
     } else if framework != "pytest" && framework != "jest" {
-        println!("
-[chisel] No test results parsed from output");
+        println!(
+            "
+[chisel] No test results parsed from output"
+        );
     } else {
         // Output the issue parser does not read (an unusual pytest plugin, say): results only.
         let rows = if framework == "jest" {
-            parse_jest_json(jest_text.as_deref().unwrap_or(&combined), Some(&args.project_dir))
+            parse_jest_json(
+                jest_text.as_deref().unwrap_or(&combined),
+                Some(&args.project_dir),
+            )
         } else {
             combined.lines().filter_map(parse_pytest_line).collect()
         };
         if rows.is_empty() {
             println!("\n[chisel] No test results parsed from output");
         } else {
-            Engine::open(&args.project_dir, args.storage_dir.as_deref())?.record_results_batch(&rows)?;
+            Engine::open(&args.project_dir, args.storage_dir.as_deref())?
+                .record_results_batch(&rows)?;
             println!("\n[chisel] Recorded {} test result(s)", rows.len());
         }
     }
@@ -105,7 +126,11 @@ fn stream_pipe(pipe: &mut impl Read, out: &mut impl Write, buf: &Mutex<Vec<u8>>)
 }
 
 fn detect_framework(program: &str, args: &[String]) -> &'static str {
-    let base = Path::new(program).file_name().and_then(|s| s.to_str()).unwrap_or(program).to_ascii_lowercase();
+    let base = Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program)
+        .to_ascii_lowercase();
     if base == "pytest" {
         "pytest"
     } else if base == "jest" || base == "npx" {
@@ -114,7 +139,10 @@ fn detect_framework(program: &str, args: &[String]) -> &'static str {
         "go"
     } else if base == "cargo" {
         "cargo"
-    } else if args.iter().any(|a| a == "jest" || a.rsplit(['/', '\\']).next() == Some("jest")) {
+    } else if args
+        .iter()
+        .any(|a| a == "jest" || a.rsplit(['/', '\\']).next() == Some("jest"))
+    {
         "jest"
     } else {
         ""
@@ -138,7 +166,11 @@ fn augment(args: &mut Vec<String>, framework: &str) {
                 args.push("-json".into());
             }
         }
-        "cargo" if !args.iter().any(|a| a == "--message-format=json" || a.starts_with("--message-format")) => {
+        "cargo"
+            if !args
+                .iter()
+                .any(|a| a == "--message-format=json" || a.starts_with("--message-format")) =>
+        {
             args.push("--message-format=json".into());
         }
         _ => {}
@@ -146,15 +178,24 @@ fn augment(args: &mut Vec<String>, framework: &str) {
 }
 
 pub fn parse_jest_json(text: &str, project: Option<&Path>) -> Vec<(String, bool)> {
-    let Ok(doc) = json::parse(text) else { return Vec::new() };
-    let Some(suites) = doc.get("testResults").and_then(|v| v.as_array()) else { return Vec::new() };
+    let Ok(doc) = json::parse(text) else {
+        return Vec::new();
+    };
+    let Some(suites) = doc.get("testResults").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for suite in suites {
         let name = suite.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let name = relativize(name, project);
-        let Some(assertions) = suite.get("assertionResults").and_then(|v| v.as_array()) else { continue };
+        let Some(assertions) = suite.get("assertionResults").and_then(|v| v.as_array()) else {
+            continue;
+        };
         for assertion in assertions {
-            let title = assertion.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let title = assertion
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let passed = assertion.get("status").and_then(|v| v.as_str()) == Some("passed");
             out.push((format!("{name}:{title}"), passed));
         }
@@ -204,15 +245,24 @@ pub fn parse_pytest_line(line: &str) -> Option<(String, bool)> {
 }
 
 fn is_status(token: &str) -> bool {
-    matches!(token, "PASSED" | "FAILED" | "ERROR" | "SKIPPED" | "XFAIL" | "XPASS")
+    matches!(
+        token,
+        "PASSED" | "FAILED" | "ERROR" | "SKIPPED" | "XFAIL" | "XPASS"
+    )
 }
 
 fn trim_progress<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
     if tokens.len() >= 2 {
         let last = tokens[tokens.len() - 1];
         let prev = tokens[tokens.len() - 2];
-        if (last.ends_with(']') && prev.starts_with('[')) || (last.starts_with('[') && last.ends_with(']')) {
-            let end = if last.starts_with('[') && last.ends_with(']') { tokens.len() - 1 } else { tokens.len() - 2 };
+        if (last.ends_with(']') && prev.starts_with('['))
+            || (last.starts_with('[') && last.ends_with(']'))
+        {
+            let end = if last.starts_with('[') && last.ends_with(']') {
+                tokens.len() - 1
+            } else {
+                tokens.len() - 2
+            };
             return &tokens[..end];
         }
     }

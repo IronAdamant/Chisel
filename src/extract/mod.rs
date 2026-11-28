@@ -2,13 +2,16 @@
 //! No regex crate. Output matches `CodeUnit` ids `{path}:{name}:{unit_type}`.
 
 mod brace;
-mod deps;
 pub mod calls;
-pub mod rust_items;
+mod deps;
 mod framework;
 mod python;
+pub mod rust_items;
 
-pub use deps::{extract_deps, extract_deps_in, Dep, is_test_name, matches_import_path, matches_relative_import, proximity_weight};
+pub use deps::{
+    extract_deps, extract_deps_in, is_test_name, matches_import_path, matches_relative_import,
+    proximity_weight, Dep,
+};
 pub use framework::{annotated_names, content_has_cpp_test, cpp_macro_name, framework_for};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +113,11 @@ fn note_once(message: &str) {
 /// `CHISEL_EXTRACTOR` reads `{"path","language"}` on stdin and writes a JSON unit list.
 /// A missing variable reads `extractor` from `<project>/.chisel/extensions.toml`.
 /// A missing file keeps the built-in scanner. A bad run records a warning and falls back.
-fn external_units(file_path: &str, project: Option<&std::path::Path>, allow_repo_extractor: bool) -> Option<Vec<CodeUnit>> {
+fn external_units(
+    file_path: &str,
+    project: Option<&std::path::Path>,
+    allow_repo_extractor: bool,
+) -> Option<Vec<CodeUnit>> {
     let bin = configured_extractor(project, allow_repo_extractor)?;
     let lang = detect_language(file_path).unwrap_or("");
     match run_extractor(&bin, file_path, lang) {
@@ -122,7 +129,10 @@ fn external_units(file_path: &str, project: Option<&std::path::Path>, allow_repo
     }
 }
 
-fn configured_extractor(project: Option<&std::path::Path>, allow_repo_extractor: bool) -> Option<String> {
+fn configured_extractor(
+    project: Option<&std::path::Path>,
+    allow_repo_extractor: bool,
+) -> Option<String> {
     if let Ok(bin) = std::env::var("CHISEL_EXTRACTOR") {
         let bin = bin.trim();
         if !bin.is_empty() {
@@ -131,7 +141,9 @@ fn configured_extractor(project: Option<&std::path::Path>, allow_repo_extractor:
     }
     if !allow_repo_extractor {
         if let Some(project) = project {
-            if let Ok(text) = std::fs::read_to_string(project.join(".chisel").join("extensions.toml")) {
+            if let Ok(text) =
+                std::fs::read_to_string(project.join(".chisel").join("extensions.toml"))
+            {
                 if extractor_from_toml(&text).is_some() {
                     note_once("repo extractor skipped; pass --allow-repo-extractor");
                 }
@@ -197,7 +209,12 @@ pub(crate) fn dep_extractor_from_toml(text: &str) -> Option<String> {
 
 /// Custom dependency extractor. Replaces `register_dep_extractor` and `CHISEL_BOOTSTRAP`.
 /// Stdin is `{"path","language","content"}`. Stdout is a JSON list of `{name,dep_type,module_path,confidence}`.
-pub(crate) fn custom_deps(path: &str, content: &str, project: Option<&std::path::Path>, allow_repo: bool) -> Option<Vec<deps::Dep>> {
+pub(crate) fn custom_deps(
+    path: &str,
+    content: &str,
+    project: Option<&std::path::Path>,
+    allow_repo: bool,
+) -> Option<Vec<deps::Dep>> {
     let bin = configured_dep_extractor(project, allow_repo)?;
     let lang = detect_language(path).unwrap_or("");
     match run_dep_extractor(&bin, path, lang, content) {
@@ -247,7 +264,12 @@ fn configured_dep_extractor(project: Option<&std::path::Path>, allow_repo: bool)
     Some(canon.to_string_lossy().into_owned())
 }
 
-fn run_dep_extractor(bin: &str, file_path: &str, lang: &str, content: &str) -> Result<Vec<deps::Dep>, String> {
+fn run_dep_extractor(
+    bin: &str,
+    file_path: &str,
+    lang: &str,
+    content: &str,
+) -> Result<Vec<deps::Dep>, String> {
     let payload = crate::json::Value::object(vec![
         ("path".into(), crate::json::Value::String(file_path.into())),
         ("language".into(), crate::json::Value::String(lang.into())),
@@ -262,7 +284,9 @@ fn run_dep_extractor(bin: &str, file_path: &str, lang: &str, content: &str) -> R
         .map_err(|e| format!("spawn: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
-        stdin.write_all(body.as_bytes()).map_err(|e| format!("stdin: {e}"))?;
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("stdin: {e}"))?;
     }
     let output = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
     if !output.status.success() {
@@ -270,17 +294,38 @@ fn run_dep_extractor(bin: &str, file_path: &str, lang: &str, content: &str) -> R
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let parsed = crate::json::parse(text.trim()).map_err(|e| format!("bad JSON: {e}"))?;
-    let rows = parsed.as_array().ok_or_else(|| "bad JSON: expected a dependency array".to_string())?;
+    let rows = parsed
+        .as_array()
+        .ok_or_else(|| "bad JSON: expected a dependency array".to_string())?;
     let mut deps_out = Vec::new();
     for row in rows {
-        let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = row
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if name.is_empty() {
             continue;
         }
-        let dep_type = row.get("dep_type").and_then(|v| v.as_str()).unwrap_or("import").to_string();
-        let module_path = row.get("module_path").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let confidence = row.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0);
-        deps_out.push(deps::Dep { name, dep_type, module_path, confidence });
+        let dep_type = row
+            .get("dep_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("import")
+            .to_string();
+        let module_path = row
+            .get("module_path")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let confidence = row
+            .get("confidence")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
+        deps_out.push(deps::Dep {
+            name,
+            dep_type,
+            module_path,
+            confidence,
+        });
     }
     Ok(deps_out)
 }
@@ -299,7 +344,9 @@ fn run_extractor(bin: &str, file_path: &str, lang: &str) -> Result<Vec<CodeUnit>
         .map_err(|e| format!("spawn: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
-        stdin.write_all(body.as_bytes()).map_err(|e| format!("stdin: {e}"))?;
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("stdin: {e}"))?;
     }
     let output = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
     if !output.status.success() {
@@ -307,13 +354,27 @@ fn run_extractor(bin: &str, file_path: &str, lang: &str) -> Result<Vec<CodeUnit>
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let parsed = crate::json::parse(text.trim()).map_err(|e| format!("bad JSON: {e}"))?;
-    let rows = parsed.as_array().ok_or_else(|| "bad JSON: expected a unit array".to_string())?;
+    let rows = parsed
+        .as_array()
+        .ok_or_else(|| "bad JSON: expected a unit array".to_string())?;
     let mut units = Vec::new();
     for row in rows {
-        let name = row.get("name").and_then(|v| v.as_str()).ok_or_else(|| "bad JSON: unit.name".to_string())?;
-        let unit_type = row.get("unit_type").and_then(|v| v.as_str()).ok_or_else(|| "bad JSON: unit.unit_type".to_string())?;
-        let line_start = row.get("line_start").and_then(|v| v.as_i64()).ok_or_else(|| "bad JSON: unit.line_start".to_string())? as usize;
-        let line_end = row.get("line_end").and_then(|v| v.as_i64()).ok_or_else(|| "bad JSON: unit.line_end".to_string())? as usize;
+        let name = row
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "bad JSON: unit.name".to_string())?;
+        let unit_type = row
+            .get("unit_type")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "bad JSON: unit.unit_type".to_string())?;
+        let line_start =
+            row.get("line_start")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "bad JSON: unit.line_start".to_string())? as usize;
+        let line_end = row
+            .get("line_end")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| "bad JSON: unit.line_end".to_string())? as usize;
         units.push(CodeUnit {
             file_path: file_path.to_string(),
             name: name.to_string(),
@@ -328,4 +389,3 @@ fn run_extractor(bin: &str, file_path: &str, lang: &str) -> Result<Vec<CodeUnit>
 pub fn unit_id(rel: &str, unit: &CodeUnit) -> String {
     format!("{rel}:{}:{}", unit.name, unit.unit_type)
 }
-

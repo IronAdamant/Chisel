@@ -53,30 +53,63 @@ impl Engine {
         if !self.has_data() {
             return Ok(Self::no_data());
         }
-        let gtest_files: BTreeSet<String> = self.store.rows("test_units").iter().filter_map(|u| {
-            let framework = u.get("framework").and_then(|v| v.as_str())?;
-            if framework == "gtest" { u.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string()) } else { None }
-        }).collect();
-        let mut files: Vec<String> = self.store.rows("churn").iter().filter_map(|c| c.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).filter(|p| {
-            if let Some(dir) = &self.directory {
-                if !path_in_directory(p, dir) {
+        let gtest_files: BTreeSet<String> = self
+            .store
+            .rows("test_units")
+            .iter()
+            .filter_map(|u| {
+                let framework = u.get("framework").and_then(|v| v.as_str())?;
+                if framework == "gtest" {
+                    u.get("file_path")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut files: Vec<String> = self
+            .store
+            .rows("churn")
+            .iter()
+            .filter_map(|c| {
+                c.get("file_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .filter(|p| {
+                if let Some(dir) = &self.directory {
+                    if !path_in_directory(p, dir) {
+                        return false;
+                    }
+                }
+                if self.exclude_tests
+                    && (looks_like_test(p) || gtest_files.contains(p) || is_test_support_path(p))
+                {
                     return false;
                 }
-            }
-            if self.exclude_tests && (looks_like_test(p) || gtest_files.contains(p) || is_test_support_path(p)) {
-                return false;
-            }
-            true
-        }).collect();
+                true
+            })
+            .collect();
         files.sort();
         files.dedup();
-        let query_min: i64 = store::meta_get(&self.store.doc, "co_change_query_min").and_then(|s| s.parse().ok()).unwrap_or(1);
+        let query_min: i64 = store::meta_get(&self.store.doc, "co_change_query_min")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
         let imports = self.store.rows("import_edges");
 
         let mut neighbor_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for e in imports {
-            let a = e.get("importer_file").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let b = e.get("imported_file").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let a = e
+                .get("importer_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let b = e
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let conf = e.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0);
             if conf >= 1.0 {
                 neighbor_map.entry(a.clone()).or_default().insert(b.clone());
@@ -97,12 +130,23 @@ impl Engine {
         let hops = impact::hops_to_tested(&file_set, &tested_files, &neighbor_map);
         let mut branch_counts: BTreeMap<String, usize> = BTreeMap::new();
         for row in self.store.rows("branch_co_changes") {
-            let n = row.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
+            let n = row
+                .get("co_commit_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
             if n < 1 {
                 continue;
             }
-            let a = row.get("file_a").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let b = row.get("file_b").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let a = row
+                .get("file_a")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let b = row
+                .get("file_b")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if !a.is_empty() {
                 *branch_counts.entry(a).or_default() += 1;
             }
@@ -118,12 +162,26 @@ impl Engine {
         let mut exists_cache: HashMap<String, bool> = HashMap::new();
         let mut scored = Vec::new();
         for f in &files {
-            let churn_raw = self.store.churn_for_file(f).into_iter().find(|c| c.get("unit_name").and_then(|v| v.as_str()).unwrap_or("").is_empty()).and_then(|c| c.get("churn_score").and_then(|v| v.as_f64())).unwrap_or(0.0);
+            let churn_raw = self
+                .store
+                .churn_for_file(f)
+                .into_iter()
+                .find(|c| {
+                    c.get("unit_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .is_empty()
+                })
+                .and_then(|c| c.get("churn_score").and_then(|v| v.as_f64()))
+                .unwrap_or(0.0);
             let mut partners: Vec<(String, i64, u8)> = Vec::new();
             let mut co_count = 0usize;
             let co_rows = self.store.co_for_file(f);
             for c in &co_rows {
-                let n = c.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
+                let n = c
+                    .get("co_commit_count")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 if n < query_min {
                     continue;
                 }
@@ -144,9 +202,22 @@ impl Engine {
                 }
             }
             partners.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
-            let mut import_neighbors: Vec<String> = neighbor_map.get(f).map(|s| s.iter().filter(|n| cached_exists(&mut exists_cache, &self.project_dir, n)).cloned().collect()).unwrap_or_default();
+            let mut import_neighbors: Vec<String> = neighbor_map
+                .get(f)
+                .map(|s| {
+                    s.iter()
+                        .filter(|n| cached_exists(&mut exists_cache, &self.project_dir, n))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
             import_neighbors.sort();
-            let file_units: Vec<&Value> = self.store.units_by_file(f).into_iter().filter(|u| !is_test_unit_row(u)).collect();
+            let file_units: Vec<&Value> = self
+                .store
+                .units_by_file(f)
+                .into_iter()
+                .filter(|u| !is_test_unit_row(u))
+                .collect();
             let mut tested_lines = 0i64;
             let mut total_lines = 0i64;
             let mut tested_units = 0i64;
@@ -190,7 +261,11 @@ impl Engine {
                 if b.get("content_hash").and_then(|v| v.as_str()) != Some(hash) {
                     continue;
                 }
-                let a = b.get("author").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let a = b
+                    .get("author")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let ls = b.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0);
                 let le = b.get("line_end").and_then(|v| v.as_i64()).unwrap_or(ls);
                 *lines_by_author.entry(a).or_default() += (le - ls + 1).max(0);
@@ -198,7 +273,12 @@ impl Engine {
             let conc = impact::author_concentration(&lines_by_author);
             let instability = test_instability(&covering, &failure_rates, &duration_cvs);
             let mut eval_patterns = 0i64;
-            if self.working_tree && (f.ends_with(".js") || f.ends_with(".ts") || f.ends_with(".jsx") || f.ends_with(".tsx")) {
+            if self.working_tree
+                && (f.ends_with(".js")
+                    || f.ends_with(".ts")
+                    || f.ends_with(".jsx")
+                    || f.ends_with(".tsx"))
+            {
                 self.source_reads += 1;
                 if let Ok(text) = fs::read_to_string(self.project_dir.join(f)) {
                     eval_patterns = text.matches("new Function(").count() as i64;
@@ -235,11 +315,13 @@ impl Engine {
         scored.sort_by(|a, b| {
             let sa = a.get("risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let sb = b.get("risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal).then_with(|| {
-                let pa = a.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-                let pb = b.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-                pa.cmp(pb)
-            })
+            sb.partial_cmp(&sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    let pa = a.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+                    let pb = b.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+                    pa.cmp(pb)
+                })
         });
         let rw = if reweight {
             impact::apply_reweighting(&mut scored)
@@ -250,8 +332,25 @@ impl Engine {
         let test_edges_n = self.store.array_len("test_edges") as i64;
         let test_results_n = recorded.len() as i64;
         let import_n = imports.len() as i64;
-        let co_n = self.store.rows("co_changes").iter().filter(|c| c.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0) >= query_min).count() as i64;
-        let mut meta = impact::build_risk_meta(&scored, commits_n, test_edges_n, test_results_n, import_n, co_n);
+        let co_n = self
+            .store
+            .rows("co_changes")
+            .iter()
+            .filter(|c| {
+                c.get("co_commit_count")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    >= query_min
+            })
+            .count() as i64;
+        let mut meta = impact::build_risk_meta(
+            &scored,
+            commits_n,
+            test_edges_n,
+            test_results_n,
+            import_n,
+            co_n,
+        );
         if let Some(obj) = meta.as_object_mut() {
             // merge reweighting keys
             if let Some(pairs) = rw.as_object() {
@@ -264,28 +363,60 @@ impl Engine {
                 }
             }
         }
-        let gap_mode = if self.proximity_adjustment { "proximity_adjusted" } else { self.coverage_mode.as_str() };
+        let gap_mode = if self.proximity_adjustment {
+            "proximity_adjusted"
+        } else {
+            self.coverage_mode.as_str()
+        };
         meta.insert("coverage_gap_mode", Value::String(gap_mode.into()));
-        let scored_paths: Vec<String> = scored.iter().filter_map(|row| row.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let scored_paths: Vec<String> = scored
+            .iter()
+            .filter_map(|row| {
+                row.get("file_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
         let scored_set: BTreeSet<String> = scored_paths.iter().cloned().collect();
         let mut directed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for edge in imports {
-            let conf = edge.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let conf = edge
+                .get("confidence")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0);
             if conf < 1.0 {
                 continue;
             }
-            let from = edge.get("importer_file").and_then(|v| v.as_str()).unwrap_or("");
-            let to = edge.get("imported_file").and_then(|v| v.as_str()).unwrap_or("");
+            let from = edge
+                .get("importer_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let to = edge
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if scored_set.contains(from) && scored_set.contains(to) && from != to {
-                directed.entry(from.to_string()).or_default().insert(to.to_string());
+                directed
+                    .entry(from.to_string())
+                    .or_default()
+                    .insert(to.to_string());
             }
         }
-        meta.insert("cycles", Value::Array(impact::import_cycles(&scored_paths, &directed)));
+        meta.insert(
+            "cycles",
+            Value::Array(impact::import_cycles(&scored_paths, &directed)),
+        );
         let locks = self.active_locks();
         if !locks.is_empty() {
-            let lock_map: BTreeMap<String, String> = locks.iter().filter_map(|lock| {
-                Some((lock.get("file_path")?.as_str()?.to_string(), lock.get("agent_id")?.as_str()?.to_string()))
-            }).collect();
+            let lock_map: BTreeMap<String, String> = locks
+                .iter()
+                .filter_map(|lock| {
+                    Some((
+                        lock.get("file_path")?.as_str()?.to_string(),
+                        lock.get("agent_id")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect();
             let mut claims = 0i64;
             for row in &mut scored {
                 let path = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
@@ -303,7 +434,13 @@ impl Engine {
             }
         }
         let untracked = if self.working_tree {
-            self.git.fork().untracked().unwrap_or_default().into_iter().filter(|p| extract::path_has_code_extension(p)).count()
+            self.git
+                .fork()
+                .untracked()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| extract::path_has_code_extension(p))
+                .count()
         } else {
             0
         };
@@ -325,19 +462,29 @@ impl Engine {
     /// `ref`: that ref itself. Otherwise HEAD on main or master, and on any other branch or a
     /// detached HEAD the merge-base with main (or master), so main's own newer commits are not
     /// counted as this work.
-    pub(super) fn diff_base(&self, git: &GitAnalyzer, branch: &str) -> Result<(String, Option<String>), Value> {
+    pub(super) fn diff_base(
+        &self,
+        git: &GitAnalyzer,
+        branch: &str,
+    ) -> Result<(String, Option<String>), Value> {
         let project = self.project_dir.to_string_lossy().to_string();
         if let Some(since) = &self.diff_since {
             if since.starts_with('-') {
                 return Err(Value::object(vec![
                     ("status".into(), Value::String("error".into())),
-                    ("message".into(), Value::String("since must not start with '-'".into())),
+                    (
+                        "message".into(),
+                        Value::String("since must not start with '-'".into()),
+                    ),
                 ]));
             }
             return match git.merge_base(since) {
                 Ok(base) if !base.is_empty() => Ok((base.clone(), Some(base))),
                 _ => {
-                    let mut err = git::git_tool_error(&project, &format!("git merge-base HEAD {since} failed"));
+                    let mut err = git::git_tool_error(
+                        &project,
+                        &format!("git merge-base HEAD {since} failed"),
+                    );
                     err.insert("hint", Value::String(format!("'{since}' is not a commit that shares history with HEAD here. Pass a branch, tag or sha that exists in this checkout, e.g. since=main.")));
                     Err(err)
                 }
@@ -369,25 +516,57 @@ impl Engine {
         // Each git spawn is a process start; on Windows that is ~100 ms. Overlap the independent
         // ones, and diff against the likely ref (HEAD, or the requested one) before the branch is
         // known. On main/master that finishes diff_impact's git work in one round.
-        let likely_ref = if self.diff_since.is_some() { None } else { Some(self.diff_ref_override.clone().unwrap_or_else(|| "HEAD".to_string())) };
+        let likely_ref = if self.diff_since.is_some() {
+            None
+        } else {
+            Some(
+                self.diff_ref_override
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".to_string()),
+            )
+        };
         let trunk_base = self.diff_since.is_none() && self.diff_ref_override.is_none();
         let (branch, untracked, likely, trunk) = std::thread::scope(|s| {
             let untracked = s.spawn(|| git.untracked());
             // On a branch the base is the merge-base with main (or master): ask now, in parallel.
-            let trunk = trunk_base.then(|| s.spawn(|| ["main", "master"].iter().find_map(|t| git.merge_base(t).ok().filter(|b| !b.is_empty()).map(|b| (t.to_string(), b)))));
+            let trunk = trunk_base.then(|| {
+                s.spawn(|| {
+                    ["main", "master"].iter().find_map(|t| {
+                        git.merge_base(t)
+                            .ok()
+                            .filter(|b| !b.is_empty())
+                            .map(|b| (t.to_string(), b))
+                    })
+                })
+            });
             let likely = likely_ref.as_deref().map(|r| {
                 let files = s.spawn(|| git.changed_files(r));
                 let functions = s.spawn(|| git.changed_sections(r));
                 (files, functions)
             });
             let branch = git.current_branch();
-            let likely = likely.map(|(files, functions)| (files.join().unwrap_or_else(|_| Ok(Vec::new())), functions.join().unwrap_or_else(|_| Ok(BTreeMap::new()))));
+            let likely = likely.map(|(files, functions)| {
+                (
+                    files.join().unwrap_or_else(|_| Ok(Vec::new())),
+                    functions.join().unwrap_or_else(|_| Ok(BTreeMap::new())),
+                )
+            });
             let trunk = trunk.and_then(|h| h.join().ok().flatten());
-            (branch, untracked.join().unwrap_or_else(|_| Ok(Vec::new())), likely, trunk)
+            (
+                branch,
+                untracked.join().unwrap_or_else(|_| Ok(Vec::new())),
+                likely,
+                trunk,
+            )
         });
         let branch = match branch {
             Ok(b) => b,
-            Err(e) => return Ok(git::git_tool_error(&self.project_dir.to_string_lossy(), &e.0)),
+            Err(e) => {
+                return Ok(git::git_tool_error(
+                    &self.project_dir.to_string_lossy(),
+                    &e.0,
+                ))
+            }
         };
         if !self.has_data() {
             return Ok(Self::no_data());
@@ -402,32 +581,60 @@ impl Engine {
             Err(err) => return Ok(err),
         };
         if let Some(since) = &self.diff_since {
-            self.reply_meta.push(("since".into(), Value::String(since.clone())));
+            self.reply_meta
+                .push(("since".into(), Value::String(since.clone())));
         }
         if let Some(base) = &base {
-            self.reply_meta.push(("base".into(), Value::String(base.clone())));
+            self.reply_meta
+                .push(("base".into(), Value::String(base.clone())));
         }
         // The changed-file list and the changed functions come from two git calls run together.
         let (diff_files, all_functions) = match likely {
             Some(l) if likely_ref.as_deref() == Some(diff_ref.as_str()) => l,
             _ => std::thread::scope(|s| {
                 let functions = s.spawn(|| git.changed_sections(&diff_ref));
-                (git.changed_files(&diff_ref), functions.join().unwrap_or_else(|_| Ok(BTreeMap::new())))
+                (
+                    git.changed_files(&diff_ref),
+                    functions.join().unwrap_or_else(|_| Ok(BTreeMap::new())),
+                )
             }),
         };
         let diff_files = match diff_files {
             Ok(v) => v,
-            Err(e) => return Ok(git::git_tool_error(&self.project_dir.to_string_lossy(), &e.0)),
+            Err(e) => {
+                return Ok(git::git_tool_error(
+                    &self.project_dir.to_string_lossy(),
+                    &e.0,
+                ))
+            }
         };
         let all_functions = all_functions.unwrap_or_default();
         let untracked = untracked.unwrap_or_default();
-        let untracked_code: BTreeSet<String> = untracked.iter().filter(|p| extract::path_has_code_extension(p)).cloned().collect();
+        let untracked_code: BTreeSet<String> = untracked
+            .iter()
+            .filter(|p| extract::path_has_code_extension(p))
+            .cloned()
+            .collect();
         // Every changed path, code or not: always-run rules and read paths may name data or docs.
-        let mut every_path: Vec<String> = diff_files.iter().chain(untracked.iter()).filter(|p| !p.starts_with(".chisel/")).cloned().collect();
+        let mut every_path: Vec<String> = diff_files
+            .iter()
+            .chain(untracked.iter())
+            .filter(|p| !p.starts_with(".chisel/"))
+            .cloned()
+            .collect();
         every_path.sort();
         every_path.dedup();
         self.diff_paths = every_path.len();
-        let known: BTreeSet<String> = self.store.array("file_hashes").into_iter().filter_map(|h| h.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let known: BTreeSet<String> = self
+            .store
+            .array("file_hashes")
+            .into_iter()
+            .filter_map(|h| {
+                h.get("file_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
         // A file deleted since the base is gone from the tree: its tests are still worth listing
         // while the snapshot has it, and it is never "missing" from the snapshot.
         let mut changed: Vec<String> = diff_files
@@ -449,10 +656,19 @@ impl Engine {
                 ("status".into(), Value::String("no_changes".into())),
                 ("ref".into(), Value::String(diff_ref.clone())),
                 ("branch".into(), Value::String(branch)),
-                ("message".into(), Value::String(format!("No files differ against '{diff_ref}' and no untracked code files"))),
+                (
+                    "message".into(),
+                    Value::String(format!(
+                        "No files differ against '{diff_ref}' and no untracked code files"
+                    )),
+                ),
             ]));
         }
-        let missing: Vec<String> = changed.iter().filter(|p| !known.contains(*p)).cloned().collect();
+        let missing: Vec<String> = changed
+            .iter()
+            .filter(|p| !known.contains(*p))
+            .cloned()
+            .collect();
         if !missing.is_empty() {
             return Ok(Value::object(vec![
                 ("status".into(), Value::String("stale_db".into())),
@@ -501,7 +717,11 @@ impl Engine {
                 }
                 for (name, starts) in by_name {
                     // A changed type (a struct's field): its own methods are its siblings.
-                    let owners = if attr.types.contains(&name) { Some([name.clone()].into_iter().collect()) } else { super::resolve::owner_types(&text, &starts) };
+                    let owners = if attr.types.contains(&name) {
+                        Some([name.clone()].into_iter().collect())
+                    } else {
+                        super::resolve::owner_types(&text, &starts)
+                    };
                     if let Some(owners) = owners {
                         self.changed_owners.insert((f.clone(), name), owners);
                     }
@@ -517,13 +737,24 @@ impl Engine {
         }
         // An untracked file is new as a whole: its tests are changed tests.
         for t in self.store.rows("test_units") {
-            if t.get("file_path").and_then(|v| v.as_str()).is_some_and(|f| untracked_code.contains(f)) {
-                if let Some(id) = t.get("id").and_then(|v| v.as_str()).filter(|id| !changed_tests.iter().any(|c| c == id)) {
+            if t.get("file_path")
+                .and_then(|v| v.as_str())
+                .is_some_and(|f| untracked_code.contains(f))
+            {
+                if let Some(id) = t
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|id| !changed_tests.iter().any(|c| c == id))
+                {
                     changed_tests.push(id.to_string());
                 }
             }
         }
-        let traced: Vec<String> = changed.iter().filter(|f| !tests_only.contains(*f)).cloned().collect();
+        let traced: Vec<String> = changed
+            .iter()
+            .filter(|f| !tests_only.contains(*f))
+            .cloned()
+            .collect();
         let mut rows = self.impacted(&traced, &functions, &untracked_code);
         let mut reach = std::mem::take(&mut self.reach_log);
         self.changed_owners.clear();
@@ -534,12 +765,38 @@ impl Engine {
         let total_tests = self.store.array("test_units").len();
         let mut rows = dedupe_rows(rows);
         let first: Vec<Value> = self.changed_test_rows(&changed_tests);
-        let first_ids: BTreeSet<String> = first.iter().filter_map(|r| r.get("test_id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let first_ids: BTreeSet<String> = first
+            .iter()
+            .filter_map(|r| {
+                r.get("test_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
         // Guard tests are listed per file in `guards`, not row by row; a changed one stays a row.
-        let guards: Vec<Value> = self.always_run_rows(&every_path).into_iter().filter(|r| !r.get("test_id").and_then(|v| v.as_str()).is_some_and(|t| first_ids.contains(t))).collect();
-        let guard_ids: BTreeSet<String> = guards.iter().filter_map(|r| r.get("test_id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let guards: Vec<Value> = self
+            .always_run_rows(&every_path)
+            .into_iter()
+            .filter(|r| {
+                !r.get("test_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| first_ids.contains(t))
+            })
+            .collect();
+        let guard_ids: BTreeSet<String> = guards
+            .iter()
+            .filter_map(|r| {
+                r.get("test_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
         self.guard_rows = guards;
-        rows.retain(|r| !r.get("test_id").and_then(|v| v.as_str()).is_some_and(|t| first_ids.contains(t) || guard_ids.contains(t)));
+        rows.retain(|r| {
+            !r.get("test_id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| first_ids.contains(t) || guard_ids.contains(t))
+        });
         rank_by_breadth(&mut rows, &reach, total_tests);
         let mut out = first;
         out.extend(rows);
@@ -561,19 +818,35 @@ impl Engine {
             return Ok(Value::object(vec![
                 ("status".into(), Value::String("stale_db".into())),
                 ("file_path".into(), Value::String(file.into())),
-                ("message".into(), Value::String("File not found in analysis database.".into())),
-                ("hint".into(), Value::String("Run 'chisel update' first to include new or changed files.".into())),
+                (
+                    "message".into(),
+                    Value::String("File not found in analysis database.".into()),
+                ),
+                (
+                    "hint".into(),
+                    Value::String(
+                        "Run 'chisel update' first to include new or changed files.".into(),
+                    ),
+                ),
             ]));
         }
         let impacted = self.impacted(&[file.to_string()], &BTreeMap::new(), &BTreeSet::new());
         let static_hits = self.static_hits(file);
         let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
         for item in impacted {
-            let tid = item.get("test_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let tid = item
+                .get("test_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             by_id.insert(tid, item);
         }
         for item in static_hits {
-            let tid = item.get("test_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let tid = item
+                .get("test_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if let Some(prev) = by_id.get(&tid) {
                 let prev_score = prev.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let s = item.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -583,14 +856,27 @@ impl Engine {
                     prev.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
                     item.get("reason").and_then(|v| v.as_str()).unwrap_or("")
                 );
-                by_id.insert(tid.clone(), Value::object(vec![
-                    ("test_id".into(), Value::String(tid)),
-                    ("file_path".into(), prev.get("file_path").cloned().unwrap_or(Value::String(String::new()))),
-                    ("name".into(), prev.get("name").cloned().unwrap_or(Value::String(String::new()))),
-                    ("score".into(), Value::Float(new_score)),
-                    ("reason".into(), Value::String(reason)),
-                    ("source".into(), Value::String("hybrid".into())),
-                ]));
+                by_id.insert(
+                    tid.clone(),
+                    Value::object(vec![
+                        ("test_id".into(), Value::String(tid)),
+                        (
+                            "file_path".into(),
+                            prev.get("file_path")
+                                .cloned()
+                                .unwrap_or(Value::String(String::new())),
+                        ),
+                        (
+                            "name".into(),
+                            prev.get("name")
+                                .cloned()
+                                .unwrap_or(Value::String(String::new())),
+                        ),
+                        ("score".into(), Value::Float(new_score)),
+                        ("reason".into(), Value::String(reason)),
+                        ("source".into(), Value::String("hybrid".into())),
+                    ]),
+                );
             } else {
                 by_id.insert(tid, item);
             }
@@ -602,14 +888,34 @@ impl Engine {
         for (_tid, item) in by_id {
             let relevance = item.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let tid = item.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
-            let (relevance, rate_v, boost_v) = apply_failure(relevance, failure_rates.get(tid).copied().unwrap_or(0.0));
+            let (relevance, rate_v, boost_v) =
+                apply_failure(relevance, failure_rates.get(tid).copied().unwrap_or(0.0));
             let mut row = Value::object(vec![
-                ("test_id".into(), item.get("test_id").cloned().unwrap_or(Value::Null)),
-                ("file_path".into(), item.get("file_path").cloned().unwrap_or(Value::Null)),
-                ("name".into(), item.get("name").cloned().unwrap_or(Value::Null)),
+                (
+                    "test_id".into(),
+                    item.get("test_id").cloned().unwrap_or(Value::Null),
+                ),
+                (
+                    "file_path".into(),
+                    item.get("file_path").cloned().unwrap_or(Value::Null),
+                ),
+                (
+                    "name".into(),
+                    item.get("name").cloned().unwrap_or(Value::Null),
+                ),
                 ("relevance".into(), Value::Float(relevance)),
-                ("reason".into(), item.get("reason").cloned().unwrap_or(Value::String(String::new()))),
-                ("source".into(), item.get("source").cloned().unwrap_or(Value::String("direct".into()))),
+                (
+                    "reason".into(),
+                    item.get("reason")
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                ),
+                (
+                    "source".into(),
+                    item.get("source")
+                        .cloned()
+                        .unwrap_or(Value::String("direct".into())),
+                ),
                 ("failure_rate".into(), Value::Float(rate_v)),
                 ("failure_boost".into(), Value::Float(boost_v)),
             ]);
@@ -618,16 +924,23 @@ impl Engine {
             }
             result.push(row);
         }
-        let skip_stem = result.is_empty() && self.fallback_to_all && self.working_tree && self.store.hash_for_file(file).is_empty();
+        let skip_stem = result.is_empty()
+            && self.fallback_to_all
+            && self.working_tree
+            && self.store.hash_for_file(file).is_empty();
         if result.is_empty() && !skip_stem {
             for (tid, file_path, name, relevance) in self.stem_matches(file) {
-                let (relevance, rate_v, boost_v) = apply_failure(relevance, failure_rates.get(&tid).copied().unwrap_or(0.0));
+                let (relevance, rate_v, boost_v) =
+                    apply_failure(relevance, failure_rates.get(&tid).copied().unwrap_or(0.0));
                 let mut row = Value::object(vec![
                     ("test_id".into(), Value::String(tid.clone())),
                     ("file_path".into(), Value::String(file_path)),
                     ("name".into(), Value::String(name)),
                     ("relevance".into(), Value::Float(relevance)),
-                    ("reason".into(), Value::String("fallback: stem-matched test file".into())),
+                    (
+                        "reason".into(),
+                        Value::String("fallback: stem-matched test file".into()),
+                    ),
                     ("source".into(), Value::String("fallback".into())),
                     ("failure_rate".into(), Value::Float(rate_v)),
                     ("failure_boost".into(), Value::Float(boost_v)),
@@ -641,9 +954,14 @@ impl Engine {
         result.sort_by(|a, b| {
             let ra = a.get("relevance").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let rb = b.get("relevance").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal).then_with(|| {
-                a.get("test_id").and_then(|v| v.as_str()).unwrap_or("").cmp(b.get("test_id").and_then(|v| v.as_str()).unwrap_or(""))
-            })
+            rb.partial_cmp(&ra)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.get("test_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .cmp(b.get("test_id").and_then(|v| v.as_str()).unwrap_or(""))
+                })
         });
         Ok(Value::Array(result))
     }
@@ -654,7 +972,10 @@ impl Engine {
         for t in tests {
             let fp = t.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
             let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            by_file.entry(fp.to_string()).or_default().push(name.to_string());
+            by_file
+                .entry(fp.to_string())
+                .or_default()
+                .push(name.to_string());
         }
         let mut targets_by_test: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         if self.working_tree {
@@ -669,14 +990,23 @@ impl Engine {
             for row in self.store.rows("static_test_imports") {
                 let test_file = row.get("test_file").and_then(|v| v.as_str()).unwrap_or("");
                 let code_file = row.get("code_file").and_then(|v| v.as_str()).unwrap_or("");
-                if test_file.is_empty() || code_file.is_empty() { continue; }
-                targets_by_test.entry(test_file.to_string()).or_default().insert(code_file.to_string());
+                if test_file.is_empty() || code_file.is_empty() {
+                    continue;
+                }
+                targets_by_test
+                    .entry(test_file.to_string())
+                    .or_default()
+                    .insert(code_file.to_string());
             }
         }
         let mut hits = Vec::new();
         for (fp, names) in by_file {
-            let Some(targets) = targets_by_test.get(&fp) else { continue };
-            if !targets.iter().any(|t| t == file) { continue; }
+            let Some(targets) = targets_by_test.get(&fp) else {
+                continue;
+            };
+            if !targets.iter().any(|t| t == file) {
+                continue;
+            }
             let score = extract::proximity_weight(&fp, file);
             for name in names {
                 hits.push(Value::object(vec![
@@ -684,7 +1014,10 @@ impl Engine {
                     ("file_path".into(), Value::String(fp.clone())),
                     ("name".into(), Value::String(name)),
                     ("score".into(), Value::Float(score)),
-                    ("reason".into(), Value::String(format!("static import → {file}"))),
+                    (
+                        "reason".into(),
+                        Value::String(format!("static import → {file}")),
+                    ),
                     ("source".into(), Value::String("static_require".into())),
                 ]));
             }
@@ -695,10 +1028,18 @@ impl Engine {
     pub(super) fn direct_brief(&self, file: &str) -> Vec<(String, f64, String, String, String)> {
         let mut out = Vec::new();
         for unit in self.store.units_by_file(file) {
-            let uname = unit.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let uname = unit
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let id = unit.get("id").and_then(|v| v.as_str()).unwrap_or("");
             for e in self.store.edges_for_code(id) {
-                let tid = e.get("test_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let tid = e
+                    .get("test_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let weight = e.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let (test_file, test_name) = tid.rsplit_once(':').unwrap_or(("", ""));
                 let test_file = test_file.to_string();
@@ -709,10 +1050,17 @@ impl Engine {
         out
     }
 
-    pub(super) fn remember_hit(best: &mut BTreeMap<String, (f64, Value)>, tid: &str, score: f64, row: Value) {
+    pub(super) fn remember_hit(
+        best: &mut BTreeMap<String, (f64, Value)>,
+        tid: &str,
+        score: f64,
+        row: Value,
+    ) {
         match best.get(tid) {
             Some((prev, _)) if *prev >= score => {}
-            _ => { best.insert(tid.to_string(), (score, row)); }
+            _ => {
+                best.insert(tid.to_string(), (score, row));
+            }
         }
     }
 
@@ -724,28 +1072,56 @@ impl Engine {
             if fp.is_empty() || name.is_empty() {
                 continue;
             }
-            by_file.entry(fp.to_string()).or_default().push(name.to_string());
+            by_file
+                .entry(fp.to_string())
+                .or_default()
+                .push(name.to_string());
         }
         let mut out = Vec::new();
         for (test_file, names) in by_file {
             let score = stem_score(file, &test_file);
             for name in names {
-                out.push((format!("{test_file}:{name}"), test_file.clone(), name, score));
+                out.push((
+                    format!("{test_file}:{name}"),
+                    test_file.clone(),
+                    name,
+                    score,
+                ));
             }
         }
-        out.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        out.sort_by(|a, b| {
+            b.3.partial_cmp(&a.3)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.0.cmp(&b.0))
+        });
         out
     }
 
-    pub(super) fn attach_working_tree_hits(&mut self, rows: &mut Vec<Value>, changed: &[String], untracked: &BTreeSet<String>) {
-        let mut covered: BTreeSet<String> = rows.iter().filter_map(|row| row.get("test_id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+    pub(super) fn attach_working_tree_hits(
+        &mut self,
+        rows: &mut Vec<Value>,
+        changed: &[String],
+        untracked: &BTreeSet<String>,
+    ) {
+        let mut covered: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| {
+                row.get("test_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
         if self.working_tree {
             for cf in changed {
                 if untracked.contains(cf) {
                     continue;
                 }
                 for mut hit in self.static_hits(cf) {
-                    let tid = hit.get("test_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let tid = hit
+                        .get("test_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     if tid.is_empty() || !covered.insert(tid) {
                         continue;
                     }
@@ -758,9 +1134,18 @@ impl Engine {
         if untracked.is_empty() && !self.working_tree {
             return;
         }
-        let targets: Vec<&String> = if self.working_tree { changed.iter().collect() } else { untracked.iter().collect() };
+        let targets: Vec<&String> = if self.working_tree {
+            changed.iter().collect()
+        } else {
+            untracked.iter().collect()
+        };
         for cf in targets {
-            let mentioned = rows.iter().any(|row| row.get("reason").and_then(|v| v.as_str()).unwrap_or("").contains(cf.as_str()));
+            let mentioned = rows.iter().any(|row| {
+                row.get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .contains(cf.as_str())
+            });
             if mentioned {
                 continue;
             }
@@ -772,7 +1157,10 @@ impl Engine {
                     ("test_id".into(), Value::String(tid)),
                     ("file_path".into(), Value::String(file_path)),
                     ("name".into(), Value::String(name)),
-                    ("reason".into(), Value::String(format!("stem-match for {cf}"))),
+                    (
+                        "reason".into(),
+                        Value::String(format!("stem-match for {cf}")),
+                    ),
                     ("score".into(), Value::Float(relevance * 0.4)),
                     ("source".into(), Value::String("working_tree".into())),
                 ]));
@@ -785,12 +1173,27 @@ impl Engine {
         let tests = self.store.rows("test_units");
         ids.iter()
             .filter_map(|id| {
-                let t = tests.iter().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))?;
+                let t = tests
+                    .iter()
+                    .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))?;
                 Some(Value::object(vec![
                     ("test_id".into(), Value::String(id.clone())),
-                    ("file_path".into(), t.get("file_path").cloned().unwrap_or(Value::String(String::new()))),
-                    ("name".into(), t.get("name").cloned().unwrap_or(Value::String(String::new()))),
-                    ("reason".into(), Value::String("the test itself changed".into())),
+                    (
+                        "file_path".into(),
+                        t.get("file_path")
+                            .cloned()
+                            .unwrap_or(Value::String(String::new())),
+                    ),
+                    (
+                        "name".into(),
+                        t.get("name")
+                            .cloned()
+                            .unwrap_or(Value::String(String::new())),
+                    ),
+                    (
+                        "reason".into(),
+                        Value::String("the test itself changed".into()),
+                    ),
                     ("score".into(), Value::Float(1.0)),
                     ("source".into(), Value::String("changed_test".into())),
                 ]))
@@ -801,7 +1204,11 @@ impl Engine {
     /// Tests of a test file that call a changed helper of that same file (`fn fixture()` in
     /// `tests/it.rs`): read from the test's own lines, since edges never point into the
     /// test's own file.
-    pub(super) fn same_file_helper_hits(&self, helpers: &[(String, String)], reach: &mut Vec<(String, String, f64)>) -> Vec<Value> {
+    pub(super) fn same_file_helper_hits(
+        &self,
+        helpers: &[(String, String)],
+        reach: &mut Vec<(String, String, f64)>,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
         let mut by_file: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (f, n) in helpers {
@@ -811,19 +1218,57 @@ impl Engine {
         for (file, names) in by_file {
             let text = fs::read_to_string(self.project_dir.join(file)).unwrap_or_default();
             let lines: Vec<&str> = text.lines().collect();
-            for t in tests.iter().filter(|t| t.get("file_path").and_then(|v| v.as_str()) == Some(file)) {
-                let start = t.get("line_start").and_then(|v| v.as_i64()).unwrap_or(1).max(1) as usize;
-                let end = t.get("line_end").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-                let body = lines.iter().skip(start - 1).take(end.saturating_sub(start - 1)).copied().collect::<Vec<_>>().join("\n");
+            for t in tests
+                .iter()
+                .filter(|t| t.get("file_path").and_then(|v| v.as_str()) == Some(file))
+            {
+                let start = t
+                    .get("line_start")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(1)
+                    .max(1) as usize;
+                let end = t
+                    .get("line_end")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .max(0) as usize;
+                let body = lines
+                    .iter()
+                    .skip(start - 1)
+                    .take(end.saturating_sub(start - 1))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 let sites = extract::calls::call_sites_scoped(&body);
-                let Some(hit) = names.iter().find(|n| sites.get(**n).is_some_and(|s| s.free || s.quals.iter().any(|q| q == "self" || q == "Self" || q == "super"))) else { continue };
-                let tid = t.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let Some(hit) = names.iter().find(|n| {
+                    sites.get(**n).is_some_and(|s| {
+                        s.free
+                            || s.quals
+                                .iter()
+                                .any(|q| q == "self" || q == "Self" || q == "super")
+                    })
+                }) else {
+                    continue;
+                };
+                let tid = t
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 reach.push((tid.clone(), format!("{file}:{hit}"), 1.0));
                 out.push(Value::object(vec![
                     ("test_id".into(), Value::String(tid)),
                     ("file_path".into(), Value::String(file.to_string())),
-                    ("name".into(), t.get("name").cloned().unwrap_or(Value::String(String::new()))),
-                    ("reason".into(), Value::String(format!("calls {hit}, a changed helper of its own file"))),
+                    (
+                        "name".into(),
+                        t.get("name")
+                            .cloned()
+                            .unwrap_or(Value::String(String::new())),
+                    ),
+                    (
+                        "reason".into(),
+                        Value::String(format!("calls {hit}, a changed helper of its own file")),
+                    ),
                     ("score".into(), Value::Float(1.0)),
                     ("source".into(), Value::String("direct".into())),
                 ]));
@@ -832,11 +1277,19 @@ impl Engine {
         out
     }
 
-    pub(super) fn impacted(&mut self, files: &[String], functions: &BTreeMap<String, Vec<String>>, untracked: &BTreeSet<String>) -> Vec<Value> {
+    pub(super) fn impacted(
+        &mut self,
+        files: &[String],
+        functions: &BTreeMap<String, Vec<String>>,
+        untracked: &BTreeSet<String>,
+    ) -> Vec<Value> {
         self.absorb_parent_overlay();
-        let tests: BTreeMap<String, Value> = self.store.array("test_units").into_iter().filter_map(|t| {
-            Some((t.get("id")?.as_str()?.to_string(), t))
-        }).collect();
+        let tests: BTreeMap<String, Value> = self
+            .store
+            .array("test_units")
+            .into_iter()
+            .filter_map(|t| Some((t.get("id")?.as_str()?.to_string(), t)))
+            .collect();
         let mut best: BTreeMap<String, (f64, Value)> = BTreeMap::new();
         self.reach_log.clear();
         let mut reach_log: Vec<(String, String, f64)> = Vec::new();
@@ -859,37 +1312,55 @@ impl Engine {
                     return true;
                 }
                 let uname = unit.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                owners.get(&(file.clone(), uname.to_string())).is_none_or(|set| set.contains(owner))
+                owners
+                    .get(&(file.clone(), uname.to_string()))
+                    .is_none_or(|set| set.contains(owner))
             };
             // Narrow to the changed functions only when one of them has a direct test. A changed
             // private helper is still exercised by the tests of its siblings in the same file.
             let narrowed = fns.filter(|list| {
-                units.iter().any(|u| named(u, list) && self.store.edges_for_code(u.get("id").and_then(|v| v.as_str()).unwrap_or("")).iter().any(|e| edge_ok(u, e)))
+                units.iter().any(|u| {
+                    named(u, list)
+                        && self
+                            .store
+                            .edges_for_code(u.get("id").and_then(|v| v.as_str()).unwrap_or(""))
+                            .iter()
+                            .any(|e| edge_ok(u, e))
+                })
             });
             let widened = fns.is_some() && narrowed.is_none();
             // Widened to siblings: in Rust, only those of the changed definitions' own type (the
             // same impl), not every function of the file.
-            let sibling_owners: Option<BTreeSet<String>> = if widened && extract::detect_language(file) == Some("rust") {
-                let mut set = BTreeSet::new();
-                let mut all_known = true;
-                for n in fns.unwrap_or(&[]) {
-                    match self.changed_owners.get(&(file.clone(), n.clone())) {
-                        Some(o) => set.extend(o.iter().cloned()),
-                        None => all_known = false,
+            let sibling_owners: Option<BTreeSet<String>> =
+                if widened && extract::detect_language(file) == Some("rust") {
+                    let mut set = BTreeSet::new();
+                    let mut all_known = true;
+                    for n in fns.unwrap_or(&[]) {
+                        match self.changed_owners.get(&(file.clone(), n.clone())) {
+                            Some(o) => set.extend(o.iter().cloned()),
+                            None => all_known = false,
+                        }
                     }
-                }
-                (all_known && !set.is_empty()).then_some(set)
-            } else {
-                None
-            };
-            let sibling_text = sibling_owners.as_ref().map(|_| fs::read_to_string(self.project_dir.join(file)).unwrap_or_default());
+                    (all_known && !set.is_empty()).then_some(set)
+                } else {
+                    None
+                };
+            let sibling_text = sibling_owners
+                .as_ref()
+                .map(|_| fs::read_to_string(self.project_dir.join(file)).unwrap_or_default());
             for unit in &units {
                 if narrowed.is_some_and(|list| !named(unit, list)) {
                     continue;
                 }
                 if let (Some(owners), Some(text)) = (&sibling_owners, &sibling_text) {
-                    let start = unit.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0).max(1) as usize;
-                    let own = super::resolve::owner_types(text, &[start]).and_then(|o| o.into_iter().next()).unwrap_or_default();
+                    let start = unit
+                        .get("line_start")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0)
+                        .max(1) as usize;
+                    let own = super::resolve::owner_types(text, &[start])
+                        .and_then(|o| o.into_iter().next())
+                        .unwrap_or_default();
                     if !owners.contains(&own) {
                         continue;
                     }
@@ -903,9 +1374,16 @@ impl Engine {
                     let tid = e.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
                     let weight = e.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let test = tests.get(tid);
-                    let edge_type = e.get("edge_type").and_then(|v| v.as_str()).unwrap_or("import");
+                    let edge_type = e
+                        .get("edge_type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("import");
                     let owner = e.get("owner").and_then(|v| v.as_str()).unwrap_or("");
-                    let target = if owner.is_empty() { uname.to_string() } else { format!("{owner}::{uname}") };
+                    let target = if owner.is_empty() {
+                        uname.to_string()
+                    } else {
+                        format!("{owner}::{uname}")
+                    };
                     let reason = if widened {
                         format!("direct edge to {target} ({edge_type}); no test calls the changed {} directly", fns.unwrap_or(&[]).join(", "))
                     } else {
@@ -915,44 +1393,100 @@ impl Engine {
                     // A sibling's test exercises the change only if the sibling calls it: half weight.
                     let score = if widened { weight * 0.5 } else { weight };
                     // A sibling's test stands in for the changed functions, so it counts as reaching them.
-                    let unit_key = if widened { format!("{file}:{}", fns.unwrap_or(&[]).join(",")) } else { format!("{file}:{target}") };
+                    let unit_key = if widened {
+                        format!("{file}:{}", fns.unwrap_or(&[]).join(","))
+                    } else {
+                        format!("{file}:{target}")
+                    };
                     reach_log.push((tid.to_string(), unit_key, score));
                     let row = Value::object(vec![
                         ("test_id".into(), Value::String(tid.into())),
-                        ("file_path".into(), test.and_then(|t| t.get("file_path")).cloned().unwrap_or(Value::String(String::new()))),
-                        ("name".into(), test.and_then(|t| t.get("name")).cloned().unwrap_or(Value::String(String::new()))),
+                        (
+                            "file_path".into(),
+                            test.and_then(|t| t.get("file_path"))
+                                .cloned()
+                                .unwrap_or(Value::String(String::new())),
+                        ),
+                        (
+                            "name".into(),
+                            test.and_then(|t| t.get("name"))
+                                .cloned()
+                                .unwrap_or(Value::String(String::new())),
+                        ),
                         ("reason".into(), Value::String(reason)),
                         ("score".into(), Value::Float(score)),
-                        ("source".into(), Value::String(if widened { "sibling" } else { "direct" }.into())),
+                        (
+                            "source".into(),
+                            Value::String(if widened { "sibling" } else { "direct" }.into()),
+                        ),
                     ]);
                     Self::remember_hit(&mut best, tid, score, row);
                 }
             }
         }
         // Tests of the changed functions' callers, a call or two away; ranked after direct hits.
-        let seeds: Vec<(String, String)> = functions.iter().filter(|(f, _)| files.contains(f)).flat_map(|(f, names)| names.iter().map(move |n| (f.clone(), n.clone()))).collect();
+        let seeds: Vec<(String, String)> = functions
+            .iter()
+            .filter(|(f, _)| files.contains(f))
+            .flat_map(|(f, names)| names.iter().map(move |n| (f.clone(), n.clone())))
+            .collect();
         for c in self.callers(&seeds, self.impact_depth) {
             for e in self.store.edges_for_code(&c.id) {
                 let tid = e.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
                 let Some(test) = tests.get(tid) else { continue };
                 let weight = e.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let score = weight * 0.5f64.powi(c.hops as i32);
-                let path = if c.via == c.reaches || c.reaches.ends_with(&format!("::{}", c.via)) { String::new() } else { format!(" via {}", c.via) };
-                let caller = if c.owner.is_empty() { c.name.clone() } else { format!("{}::{}", c.owner, c.name) };
+                let path = if c.via == c.reaches || c.reaches.ends_with(&format!("::{}", c.via)) {
+                    String::new()
+                } else {
+                    format!(" via {}", c.via)
+                };
+                let caller = if c.owner.is_empty() {
+                    c.name.clone()
+                } else {
+                    format!("{}::{}", c.owner, c.name)
+                };
                 called.insert(c.reaches_file.clone());
-                reach_log.push((tid.to_string(), format!("{}:{}", c.reaches_file, c.reaches), score));
+                reach_log.push((
+                    tid.to_string(),
+                    format!("{}:{}", c.reaches_file, c.reaches),
+                    score,
+                ));
                 let row = Value::object(vec![
                     ("test_id".into(), Value::String(tid.into())),
-                    ("file_path".into(), test.get("file_path").cloned().unwrap_or(Value::String(String::new()))),
-                    ("name".into(), test.get("name").cloned().unwrap_or(Value::String(String::new()))),
-                    ("reason".into(), Value::String(format!("calls {caller}, which reaches the changed {}{path} ({} {} away)", c.reaches, c.hops, if c.hops == 1 { "call" } else { "calls" }))),
-                    ("score".into(), Value::Float((score * 1000.0).round() / 1000.0)),
+                    (
+                        "file_path".into(),
+                        test.get("file_path")
+                            .cloned()
+                            .unwrap_or(Value::String(String::new())),
+                    ),
+                    (
+                        "name".into(),
+                        test.get("name")
+                            .cloned()
+                            .unwrap_or(Value::String(String::new())),
+                    ),
+                    (
+                        "reason".into(),
+                        Value::String(format!(
+                            "calls {caller}, which reaches the changed {}{path} ({} {} away)",
+                            c.reaches,
+                            c.hops,
+                            if c.hops == 1 { "call" } else { "calls" }
+                        )),
+                    ),
+                    (
+                        "score".into(),
+                        Value::Float((score * 1000.0).round() / 1000.0),
+                    ),
                     ("source".into(), Value::String("call_graph".into())),
                 ]);
                 Self::remember_hit(&mut best, tid, score, row);
             }
         }
-        let query_min: i64 = store::meta_get(&self.store.doc, "co_change_query_min").and_then(|s| s.parse().ok()).unwrap_or(1);
+        let query_min: i64 = store::meta_get(&self.store.doc, "co_change_query_min")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
         for file in files {
             // A test file's own history says nothing about which other tests it affects.
             if called.contains(file) || looks_like_test(file) {
@@ -961,16 +1495,32 @@ impl Engine {
             for cc in self.store.co_for_file(file) {
                 let a = cc.get("file_a").and_then(|v| v.as_str()).unwrap_or("");
                 let b = cc.get("file_b").and_then(|v| v.as_str()).unwrap_or("");
-                let n = cc.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
-                if n < query_min { continue; }
-                let other = if a == file { b } else if b == file { a } else { continue };
+                let n = cc
+                    .get("co_commit_count")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                if n < query_min {
+                    continue;
+                }
+                let other = if a == file {
+                    b
+                } else if b == file {
+                    a
+                } else {
+                    continue;
+                };
                 for (tid, weight, uname, test_file, test_name) in self.direct_brief(other) {
                     let score = weight * 0.5;
                     let row = Value::object(vec![
                         ("test_id".into(), Value::String(tid.clone())),
                         ("file_path".into(), Value::String(test_file)),
                         ("name".into(), Value::String(test_name)),
-                        ("reason".into(), Value::String(format!("co-change coupling: {file} <-> {other} ({n} commits)"))),
+                        (
+                            "reason".into(),
+                            Value::String(format!(
+                                "co-change coupling: {file} <-> {other} ({n} commits)"
+                            )),
+                        ),
                         ("score".into(), Value::Float(score)),
                         ("source".into(), Value::String("co_change".into())),
                     ]);
@@ -982,10 +1532,20 @@ impl Engine {
         let imports = self.store.rows("import_edges");
         let mut reverse: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
         for e in imports {
-            let importer = e.get("importer_file").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let imported = e.get("imported_file").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let importer = e
+                .get("importer_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let imported = e
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let conf = e.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0);
-            if importer.is_empty() || imported.is_empty() { continue; }
+            if importer.is_empty() || imported.is_empty() {
+                continue;
+            }
             reverse.entry(imported).or_default().push((importer, conf));
         }
         for file in files {
@@ -1000,7 +1560,9 @@ impl Engine {
                 let u = queue[qi].clone();
                 qi += 1;
                 let (hops, decay) = visited[&u];
-                if hops >= 32 || decay < 0.01 { continue; }
+                if hops >= 32 || decay < 0.01 {
+                    continue;
+                }
                 for (v, conf) in reverse.get(&u).into_iter().flatten() {
                     let new_decay = decay * 0.88 * conf;
                     let replace = visited.get(v).map(|(_, d)| new_decay > *d).unwrap_or(true);
@@ -1011,12 +1573,18 @@ impl Engine {
                 }
             }
             for (other, (hops, decay)) in &visited {
-                if other == file || *hops == 0 { continue; }
+                if other == file || *hops == 0 {
+                    continue;
+                }
                 for (tid, weight, _uname, test_file, test_name) in self.direct_brief(other) {
                     let score = weight * 0.45 * decay;
                     let hop_word = if *hops == 1 { "hop" } else { "hops" };
                     let hard = 0.88_f64.powi(*hops as i32);
-                    let qualifier = if *decay < hard - 1e-9 { " via dynamic require()" } else { "" };
+                    let qualifier = if *decay < hard - 1e-9 {
+                        " via dynamic require()"
+                    } else {
+                        ""
+                    };
                     let row = Value::object(vec![
                         ("test_id".into(), Value::String(tid.clone())),
                         ("file_path".into(), Value::String(test_file)),
@@ -1039,10 +1607,22 @@ impl Engine {
     /// contains `since`, and tests with no result recorded on `platform` (results keep 90 days).
     /// Tests that passed before `since` come first: they are the ones a change may have broken
     /// unseen. Ids are capped at `limit`; the counts are whole.
-    pub(super) fn result_coverage(&self, since: Option<&str>, platform: Option<&str>, limit: usize) -> Result<Vec<(&'static str, Value)>, Value> {
-        let tests: Vec<String> = self.store.rows("test_units").iter().filter_map(|t| t.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+    pub(super) fn result_coverage(
+        &self,
+        since: Option<&str>,
+        platform: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(&'static str, Value)>, Value> {
+        let tests: Vec<String> = self
+            .store
+            .rows("test_units")
+            .iter()
+            .filter_map(|t| t.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
         let mut out: Vec<(&'static str, Value)> = Vec::new();
-        let list = |ids: Vec<String>| -> Value { Value::Array(ids.into_iter().take(limit).map(Value::String).collect()) };
+        let list = |ids: Vec<String>| -> Value {
+            Value::Array(ids.into_iter().take(limit).map(Value::String).collect())
+        };
         if let Some(since) = since {
             let git = self.git.fork();
             let commit = match git.rev_parse(since) {
@@ -1055,14 +1635,29 @@ impl Engine {
                     ]));
                 }
             };
-            let passes = self.store.doc.get("test_passes").and_then(|v| v.as_object()).map(|o| o.to_vec()).unwrap_or_default();
+            let passes = self
+                .store
+                .doc
+                .get("test_passes")
+                .and_then(|v| v.as_object())
+                .map(|o| o.to_vec())
+                .unwrap_or_default();
             let mut verdict: HashMap<String, bool> = HashMap::new();
             let (mut before, mut never) = (Vec::new(), Vec::new());
             for id in &tests {
-                match passes.iter().find(|(k, _)| k == id.as_str()).and_then(|(_, v)| v.get("commit").and_then(|c| c.as_str()).map(|c| c.to_string())) {
+                match passes
+                    .iter()
+                    .find(|(k, _)| k == id.as_str())
+                    .and_then(|(_, v)| {
+                        v.get("commit")
+                            .and_then(|c| c.as_str())
+                            .map(|c| c.to_string())
+                    }) {
                     None => never.push(id.clone()),
                     Some(c) => {
-                        let ok = *verdict.entry(c.clone()).or_insert_with(|| git.is_ancestor(&commit, &c));
+                        let ok = *verdict
+                            .entry(c.clone())
+                            .or_insert_with(|| git.is_ancestor(&commit, &c));
                         if !ok {
                             before.push(id.clone());
                         }
@@ -1072,23 +1667,42 @@ impl Engine {
             let total = before.len() + never.len();
             let mut ids = before.clone();
             ids.extend(never.iter().cloned());
-            out.push(("not_passed_since", Value::object(vec![
-                ("commit".into(), Value::String(commit)),
-                ("total".into(), Value::Int(total as i64)),
-                ("passed_before".into(), Value::Int(before.len() as i64)),
-                ("never_passed".into(), Value::Int(never.len() as i64)),
-                ("items".into(), list(ids)),
-            ])));
+            out.push((
+                "not_passed_since",
+                Value::object(vec![
+                    ("commit".into(), Value::String(commit)),
+                    ("total".into(), Value::Int(total as i64)),
+                    ("passed_before".into(), Value::Int(before.len() as i64)),
+                    ("never_passed".into(), Value::Int(never.len() as i64)),
+                    ("items".into(), list(ids)),
+                ]),
+            ));
         }
         if let Some(platform) = platform {
             let p = platform.trim().to_ascii_lowercase();
-            let seen: BTreeSet<String> = self.result_rows().iter().filter(|r| r.get("platform").and_then(|v| v.as_str()) == Some(p.as_str())).filter_map(|r| r.get("test_id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
-            let missing: Vec<String> = tests.iter().filter(|t| !seen.contains(*t)).cloned().collect();
-            out.push(("not_run_on", Value::object(vec![
-                ("platform".into(), Value::String(p)),
-                ("total".into(), Value::Int(missing.len() as i64)),
-                ("items".into(), list(missing)),
-            ])));
+            let seen: BTreeSet<String> = self
+                .result_rows()
+                .iter()
+                .filter(|r| r.get("platform").and_then(|v| v.as_str()) == Some(p.as_str()))
+                .filter_map(|r| {
+                    r.get("test_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect();
+            let missing: Vec<String> = tests
+                .iter()
+                .filter(|t| !seen.contains(*t))
+                .cloned()
+                .collect();
+            out.push((
+                "not_run_on",
+                Value::object(vec![
+                    ("platform".into(), Value::String(p)),
+                    ("total".into(), Value::Int(missing.len() as i64)),
+                    ("items".into(), list(missing)),
+                ]),
+            ));
         }
         Ok(out)
     }
@@ -1106,10 +1720,18 @@ impl Engine {
             return Ok(Value::object(vec![
                 ("status".into(), Value::String("no_edges".into())),
                 ("stale_tests".into(), Value::Array(vec![])),
-                ("message".into(), Value::String("No test edges in the analysis database.".into())),
+                (
+                    "message".into(),
+                    Value::String("No test edges in the analysis database.".into()),
+                ),
             ]));
         }
-        let ids: BTreeSet<String> = self.store.array("code_units").into_iter().filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let ids: BTreeSet<String> = self
+            .store
+            .array("code_units")
+            .into_iter()
+            .filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
         let tests = self.store.array("test_units");
         let mut stale = Vec::new();
         for e in &edges {
@@ -1118,12 +1740,22 @@ impl Engine {
                 continue;
             }
             let tid = e.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
-            let name = tests.iter().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid)).and_then(|t| t.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+            let name = tests
+                .iter()
+                .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid))
+                .and_then(|t| t.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             stale.push(Value::object(vec![
                 ("test_id".into(), Value::String(tid.into())),
                 ("test_name".into(), Value::String(name.into())),
                 ("missing_code_id".into(), Value::String(code_id.into())),
-                ("edge_type".into(), e.get("edge_type").cloned().unwrap_or(Value::String("import".into()))),
+                (
+                    "edge_type".into(),
+                    e.get("edge_type")
+                        .cloned()
+                        .unwrap_or(Value::String("import".into())),
+                ),
             ]));
         }
         self.append_working_tree_stale(&mut stale);
@@ -1141,15 +1773,35 @@ impl Engine {
             if path.is_empty() || name.is_empty() {
                 continue;
             }
-            known.entry(path.to_string()).or_default().insert(name.to_string());
+            known
+                .entry(path.to_string())
+                .or_default()
+                .insert(name.to_string());
         }
         let mut live: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for path in known.keys() {
             let content = fs::read_to_string(self.project_dir.join(path)).unwrap_or_default();
-            let names = extract::extract_code_units_in(path, &content, Some(&self.project_dir), self.allow_repo_extractor).into_iter().map(|u| u.name).collect();
+            let names = extract::extract_code_units_in(
+                path,
+                &content,
+                Some(&self.project_dir),
+                self.allow_repo_extractor,
+            )
+            .into_iter()
+            .map(|u| u.name)
+            .collect();
             live.insert(path.clone(), names);
         }
-        let mut test_files: BTreeSet<String> = self.store.array("test_units").into_iter().filter_map(|t| t.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let mut test_files: BTreeSet<String> = self
+            .store
+            .array("test_units")
+            .into_iter()
+            .filter_map(|t| {
+                t.get("file_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
         if let Ok(untracked) = self.git.fork().untracked() {
             for path in untracked {
                 if looks_like_test(&path) {
@@ -1157,9 +1809,18 @@ impl Engine {
                 }
             }
         }
-        let mut seen: BTreeSet<String> = stale.iter().map(|row| {
-            format!("{}|{}", row.get("test_id").and_then(|v| v.as_str()).unwrap_or(""), row.get("missing_code_id").and_then(|v| v.as_str()).unwrap_or(""))
-        }).collect();
+        let mut seen: BTreeSet<String> = stale
+            .iter()
+            .map(|row| {
+                format!(
+                    "{}|{}",
+                    row.get("test_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    row.get("missing_code_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                )
+            })
+            .collect();
         for test_file in test_files {
             let content = fs::read_to_string(self.project_dir.join(&test_file)).unwrap_or_default();
             if content.is_empty() {
@@ -1169,25 +1830,52 @@ impl Engine {
                 if dep.dep_type != "import" && dep.dep_type != "tainted_import" {
                     continue;
                 }
-                let Some(module) = dep.module_path.as_deref() else { continue };
-                let Some(code_file) = known.keys().find(|path| extract::matches_import_path(path, module)).cloned() else { continue };
-                let Some(snapshot_names) = known.get(&code_file) else { continue };
+                let Some(module) = dep.module_path.as_deref() else {
+                    continue;
+                };
+                let Some(code_file) = known
+                    .keys()
+                    .find(|path| extract::matches_import_path(path, module))
+                    .cloned()
+                else {
+                    continue;
+                };
+                let Some(snapshot_names) = known.get(&code_file) else {
+                    continue;
+                };
                 if !snapshot_names.contains(&dep.name) {
                     continue;
                 }
-                if live.get(&code_file).is_some_and(|names| names.contains(&dep.name)) {
+                if live
+                    .get(&code_file)
+                    .is_some_and(|names| names.contains(&dep.name))
+                {
                     continue;
                 }
                 let missing = format!("{code_file}:{}:function", dep.name);
-                let mut owners: Vec<(String, String)> = self.store.array("test_units").into_iter().filter_map(|unit| {
-                    if unit.get("file_path").and_then(|v| v.as_str()) != Some(test_file.as_str()) {
-                        return None;
-                    }
-                    Some((
-                        unit.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        unit.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    ))
-                }).filter(|(id, _)| !id.is_empty()).collect();
+                let mut owners: Vec<(String, String)> = self
+                    .store
+                    .array("test_units")
+                    .into_iter()
+                    .filter_map(|unit| {
+                        if unit.get("file_path").and_then(|v| v.as_str())
+                            != Some(test_file.as_str())
+                        {
+                            return None;
+                        }
+                        Some((
+                            unit.get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            unit.get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                        ))
+                    })
+                    .filter(|(id, _)| !id.is_empty())
+                    .collect();
                 if owners.is_empty() {
                     owners.push((test_file.clone(), test_file.clone()));
                 }
@@ -1221,25 +1909,77 @@ impl Engine {
 
     pub(super) fn stats_doc(&self, include_results: bool) -> Value {
         let results = self.store.rows("test_results");
-        let passed = results.iter().filter(|r| r.get("passed").and_then(|v| v.as_bool()) == Some(true)).count() as i64;
-        let failed = results.iter().filter(|r| r.get("passed").and_then(|v| v.as_bool()) == Some(false)).count() as i64;
+        let passed = results
+            .iter()
+            .filter(|r| r.get("passed").and_then(|v| v.as_bool()) == Some(true))
+            .count() as i64;
+        let failed = results
+            .iter()
+            .filter(|r| r.get("passed").and_then(|v| v.as_bool()) == Some(false))
+            .count() as i64;
         let mut pairs = vec![
-            ("code_units".into(), Value::Int(self.store.array_len("code_units") as i64)),
-            ("test_units".into(), Value::Int(self.store.array_len("test_units") as i64)),
-            ("test_edges".into(), Value::Int(self.store.array_len("test_edges") as i64)),
-            ("commits".into(), Value::Int(self.store.array_len("commits") as i64)),
-            ("co_changes".into(), Value::Int(self.store.array_len("co_changes") as i64)),
-            ("import_edges".into(), Value::Int(self.store.array_len("import_edges") as i64)),
+            (
+                "code_units".into(),
+                Value::Int(self.store.array_len("code_units") as i64),
+            ),
+            (
+                "test_units".into(),
+                Value::Int(self.store.array_len("test_units") as i64),
+            ),
+            (
+                "test_edges".into(),
+                Value::Int(self.store.array_len("test_edges") as i64),
+            ),
+            (
+                "commits".into(),
+                Value::Int(self.store.array_len("commits") as i64),
+            ),
+            (
+                "co_changes".into(),
+                Value::Int(self.store.array_len("co_changes") as i64),
+            ),
+            (
+                "import_edges".into(),
+                Value::Int(self.store.array_len("import_edges") as i64),
+            ),
             ("test_results".into(), Value::Int(results.len() as i64)),
             ("passed".into(), Value::Int(passed)),
             ("failed".into(), Value::Int(failed)),
-            ("commit_files".into(), Value::Int(self.store.array_len("commit_files") as i64)),
-            ("blame_cache".into(), Value::Int(self.store.array_len("blame") as i64)),
-            ("branch_co_changes".into(), Value::Int(self.store.array_len("branch_co_changes") as i64)),
-            ("churn_stats".into(), Value::Int(self.store.array_len("churn") as i64)),
-            ("file_hashes".into(), Value::Int(self.store.array_len("file_hashes") as i64)),
-            ("coupling_threshold".into(), Value::Int(impact::coupling_threshold(self.store.array_len("commits") as i64))),
-            ("co_change_query_min".into(), Value::Int(store::meta_get(&self.store.doc, "co_change_query_min").and_then(|s| s.parse().ok()).unwrap_or(3).max(1))),
+            (
+                "commit_files".into(),
+                Value::Int(self.store.array_len("commit_files") as i64),
+            ),
+            (
+                "blame_cache".into(),
+                Value::Int(self.store.array_len("blame") as i64),
+            ),
+            (
+                "branch_co_changes".into(),
+                Value::Int(self.store.array_len("branch_co_changes") as i64),
+            ),
+            (
+                "churn_stats".into(),
+                Value::Int(self.store.array_len("churn") as i64),
+            ),
+            (
+                "file_hashes".into(),
+                Value::Int(self.store.array_len("file_hashes") as i64),
+            ),
+            (
+                "coupling_threshold".into(),
+                Value::Int(impact::coupling_threshold(
+                    self.store.array_len("commits") as i64
+                )),
+            ),
+            (
+                "co_change_query_min".into(),
+                Value::Int(
+                    store::meta_get(&self.store.doc, "co_change_query_min")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(3)
+                        .max(1),
+                ),
+            ),
         ];
         let edge_rows = self.store.rows("test_edges");
         if !edge_rows.is_empty() {
@@ -1249,16 +1989,35 @@ impl Engine {
                 *counts.entry(kind).or_default() += 1;
             }
             let total = edge_rows.len() as f64;
-            let dynamic = counts.get("dynamic_import").copied().unwrap_or(0) + counts.get("eval_import").copied().unwrap_or(0);
-            pairs.push(("shadow_graph".into(), Value::object(vec![
-                ("total_edges".into(), Value::Int(edge_rows.len() as i64)),
-                ("call_edges".into(), Value::Int(counts.get("call").copied().unwrap_or(0))),
-                ("import_edges".into(), Value::Int(counts.get("import").copied().unwrap_or(0))),
-                ("dynamic_import_edges".into(), Value::Int(dynamic)),
-                ("eval_import_edges".into(), Value::Int(counts.get("eval_import").copied().unwrap_or(0))),
-                ("tainted_import_edges".into(), Value::Int(counts.get("tainted_import").copied().unwrap_or(0))),
-                ("unknown_shadow_ratio".into(), Value::Float(crate::json::py_round(dynamic as f64 / total.max(1.0), 4))),
-            ])));
+            let dynamic = counts.get("dynamic_import").copied().unwrap_or(0)
+                + counts.get("eval_import").copied().unwrap_or(0);
+            pairs.push((
+                "shadow_graph".into(),
+                Value::object(vec![
+                    ("total_edges".into(), Value::Int(edge_rows.len() as i64)),
+                    (
+                        "call_edges".into(),
+                        Value::Int(counts.get("call").copied().unwrap_or(0)),
+                    ),
+                    (
+                        "import_edges".into(),
+                        Value::Int(counts.get("import").copied().unwrap_or(0)),
+                    ),
+                    ("dynamic_import_edges".into(), Value::Int(dynamic)),
+                    (
+                        "eval_import_edges".into(),
+                        Value::Int(counts.get("eval_import").copied().unwrap_or(0)),
+                    ),
+                    (
+                        "tainted_import_edges".into(),
+                        Value::Int(counts.get("tainted_import").copied().unwrap_or(0)),
+                    ),
+                    (
+                        "unknown_shadow_ratio".into(),
+                        Value::Float(crate::json::py_round(dynamic as f64 / total.max(1.0), 4)),
+                    ),
+                ]),
+            ));
         }
         if let Some(bc) = store::meta_get(&self.store.doc, "branch_coupling_commits") {
             if let Ok(n) = bc.parse::<i64>() {
@@ -1291,8 +2050,14 @@ impl Engine {
             ("commits".into(), Value::Int(commits)),
             ("passed".into(), Value::Int(0)),
             ("failed".into(), Value::Int(0)),
-            ("coupling_threshold".into(), Value::Int(impact::coupling_threshold(commits))),
-            ("cross_shard_test_edges".into(), Value::Int(self.store.array_len("test_edges") as i64)),
+            (
+                "coupling_threshold".into(),
+                Value::Int(impact::coupling_threshold(commits)),
+            ),
+            (
+                "cross_shard_test_edges".into(),
+                Value::Int(self.store.array_len("test_edges") as i64),
+            ),
         ];
         if include_results {
             pairs.push(("recorded_results".into(), Value::Array(vec![])));
@@ -1324,15 +2089,52 @@ impl Engine {
             return;
         };
         let in_shard = |file: &str| shard_owner(file, &shards) == shard.as_str();
-        let mut edge_keys: BTreeSet<String> = self.store.array("test_edges").into_iter().map(|e| cross_edge_key(&e)).collect();
-        let mut unit_ids: BTreeSet<String> = self.store.array("code_units").into_iter().filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
-        let mut test_ids: BTreeSet<String> = self.store.array("test_units").into_iter().filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
-        let mut static_keys: BTreeSet<String> = self.store.array("static_test_imports").into_iter().map(|r| {
-            format!("{}|{}", r.get("test_file").and_then(|v| v.as_str()).unwrap_or(""), r.get("code_file").and_then(|v| v.as_str()).unwrap_or(""))
-        }).collect();
-        let mut import_keys: BTreeSet<String> = self.store.array("import_edges").into_iter().map(|r| {
-            format!("{}|{}", r.get("importer_file").and_then(|v| v.as_str()).unwrap_or(""), r.get("imported_file").and_then(|v| v.as_str()).unwrap_or(""))
-        }).collect();
+        let mut edge_keys: BTreeSet<String> = self
+            .store
+            .array("test_edges")
+            .into_iter()
+            .map(|e| cross_edge_key(&e))
+            .collect();
+        let mut unit_ids: BTreeSet<String> = self
+            .store
+            .array("code_units")
+            .into_iter()
+            .filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        let mut test_ids: BTreeSet<String> = self
+            .store
+            .array("test_units")
+            .into_iter()
+            .filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        let mut static_keys: BTreeSet<String> = self
+            .store
+            .array("static_test_imports")
+            .into_iter()
+            .map(|r| {
+                format!(
+                    "{}|{}",
+                    r.get("test_file").and_then(|v| v.as_str()).unwrap_or(""),
+                    r.get("code_file").and_then(|v| v.as_str()).unwrap_or("")
+                )
+            })
+            .collect();
+        let mut import_keys: BTreeSet<String> = self
+            .store
+            .array("import_edges")
+            .into_iter()
+            .map(|r| {
+                format!(
+                    "{}|{}",
+                    r.get("importer_file")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    r.get("imported_file")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                )
+            })
+            .collect();
         let mut importers = BTreeSet::new();
         for edge in parent.array("test_edges") {
             let code_file = edge.get("code_file").and_then(|v| v.as_str()).unwrap_or("");
@@ -1345,7 +2147,11 @@ impl Engine {
             }
         }
         for unit in parent.array("test_units") {
-            let id = unit.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = unit
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if id.is_empty() || !test_ids.insert(id) {
                 continue;
             }
@@ -1356,20 +2162,31 @@ impl Engine {
             if !in_shard(code_file) {
                 continue;
             }
-            let key = format!("{}|{code_file}", row.get("test_file").and_then(|v| v.as_str()).unwrap_or(""));
+            let key = format!(
+                "{}|{code_file}",
+                row.get("test_file").and_then(|v| v.as_str()).unwrap_or("")
+            );
             if static_keys.insert(key) {
                 self.store.array_mut("static_test_imports").push(row);
             }
         }
         for row in parent.array("import_edges") {
-            let imported = row.get("imported_file").and_then(|v| v.as_str()).unwrap_or("");
+            let imported = row
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if !in_shard(imported) {
                 continue;
             }
             if let Some(importer) = row.get("importer_file").and_then(|v| v.as_str()) {
                 importers.insert(importer.to_string());
             }
-            let key = format!("{}|{imported}", row.get("importer_file").and_then(|v| v.as_str()).unwrap_or(""));
+            let key = format!(
+                "{}|{imported}",
+                row.get("importer_file")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+            );
             if import_keys.insert(key) {
                 self.store.array_mut("import_edges").push(row);
             }
@@ -1379,7 +2196,11 @@ impl Engine {
             if !importers.contains(file) {
                 continue;
             }
-            let id = unit.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = unit
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if id.is_empty() || !unit_ids.insert(id) {
                 continue;
             }
@@ -1400,7 +2221,14 @@ impl Engine {
 
     fn snapshot_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.shards.iter().map(|(name, _)| name.clone()).collect();
-        if self.store.dir().join("shards").join(UNASSIGNED_SHARD).join(store::STORE_NAME).exists() {
+        if self
+            .store
+            .dir()
+            .join("shards")
+            .join(UNASSIGNED_SHARD)
+            .join(store::STORE_NAME)
+            .exists()
+        {
             names.push(UNASSIGNED_SHARD.to_string());
         }
         names
@@ -1448,16 +2276,25 @@ impl Engine {
         files.sort_by(|a, b| {
             let sa = a.get("risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let sb = b.get("risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal).then_with(|| {
-                a.get("file_path").and_then(|v| v.as_str()).unwrap_or("").cmp(b.get("file_path").and_then(|v| v.as_str()).unwrap_or(""))
-            })
+            sb.partial_cmp(&sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.get("file_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .cmp(b.get("file_path").and_then(|v| v.as_str()).unwrap_or(""))
+                })
         });
         let _ = impact::apply_reweighting(&mut files);
         Ok(Value::object(vec![
             ("files".into(), Value::Array(files)),
-            ("_meta".into(), Value::object(vec![
-                ("cross_shard_test_edges".into(), Value::Int(self.store.array_len("test_edges") as i64)),
-            ])),
+            (
+                "_meta".into(),
+                Value::object(vec![(
+                    "cross_shard_test_edges".into(),
+                    Value::Int(self.store.array_len("test_edges") as i64),
+                )]),
+            ),
         ]))
     }
 
@@ -1483,16 +2320,26 @@ impl Engine {
             return Ok(Value::object(vec![
                 ("status".into(), Value::String("no_edges".into())),
                 ("stale_tests".into(), Value::Array(vec![])),
-                ("message".into(), Value::String("No test edges in the analysis database.".into())),
+                (
+                    "message".into(),
+                    Value::String("No test edges in the analysis database.".into()),
+                ),
             ]));
         }
         Ok(Value::Array(stale))
     }
 
-    pub(super) fn aggregate_impact(&self, files: &[String], functions: &BTreeMap<String, Vec<String>>) -> Result<Value, String> {
+    pub(super) fn aggregate_impact(
+        &self,
+        files: &[String],
+        functions: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Value, String> {
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for file in files {
-            groups.entry(shard_owner(file, &self.shards).to_string()).or_default().push(file.clone());
+            groups
+                .entry(shard_owner(file, &self.shards).to_string())
+                .or_default()
+                .push(file.clone());
         }
         let mut rows = Vec::new();
         let mut any = false;
@@ -1519,25 +2366,46 @@ impl Engine {
         let git = self.git.fork();
         let branch = match git.current_branch() {
             Ok(b) => b,
-            Err(e) => return Ok(git::git_tool_error(&self.project_dir.to_string_lossy(), &e.0)),
+            Err(e) => {
+                return Ok(git::git_tool_error(
+                    &self.project_dir.to_string_lossy(),
+                    &e.0,
+                ))
+            }
         };
         let (diff_ref, base) = match self.diff_base(&git, &branch) {
             Ok(v) => v,
             Err(err) => return Ok(err),
         };
         if let Some(since) = &self.diff_since {
-            self.reply_meta.push(("since".into(), Value::String(since.clone())));
+            self.reply_meta
+                .push(("since".into(), Value::String(since.clone())));
         }
         if let Some(base) = &base {
-            self.reply_meta.push(("base".into(), Value::String(base.clone())));
+            self.reply_meta
+                .push(("base".into(), Value::String(base.clone())));
         }
         let diff_files = match git.changed_files(&diff_ref) {
             Ok(v) => v,
-            Err(e) => return Ok(git::git_tool_error(&self.project_dir.to_string_lossy(), &e.0)),
+            Err(e) => {
+                return Ok(git::git_tool_error(
+                    &self.project_dir.to_string_lossy(),
+                    &e.0,
+                ))
+            }
         };
-        let untracked_code: BTreeSet<String> = git.untracked().unwrap_or_default().into_iter().filter(|p| extract::path_has_code_extension(p)).collect();
+        let untracked_code: BTreeSet<String> = git
+            .untracked()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| extract::path_has_code_extension(p))
+            .collect();
         // A file deleted since the base is not missing from a shard; it is left out.
-        let mut changed: Vec<String> = diff_files.into_iter().filter(|p| extract::path_has_code_extension(p) && self.project_dir.join(p).exists()).chain(untracked_code.iter().cloned()).collect();
+        let mut changed: Vec<String> = diff_files
+            .into_iter()
+            .filter(|p| extract::path_has_code_extension(p) && self.project_dir.join(p).exists())
+            .chain(untracked_code.iter().cloned())
+            .collect();
         changed.sort();
         changed.dedup();
         if changed.is_empty() {
@@ -1545,17 +2413,34 @@ impl Engine {
                 ("status".into(), Value::String("no_changes".into())),
                 ("ref".into(), Value::String(diff_ref.clone())),
                 ("branch".into(), Value::String(branch)),
-                ("message".into(), Value::String(format!("No files differ against '{diff_ref}' and no untracked code files"))),
+                (
+                    "message".into(),
+                    Value::String(format!(
+                        "No files differ against '{diff_ref}' and no untracked code files"
+                    )),
+                ),
             ]));
         }
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut missing = Vec::new();
         for file in &changed {
-            groups.entry(shard_owner(file, &self.shards).to_string()).or_default().push(file.clone());
+            groups
+                .entry(shard_owner(file, &self.shards).to_string())
+                .or_default()
+                .push(file.clone());
         }
         for (name, group) in &groups {
             let sub = self.open_shard(name)?;
-            let known: BTreeSet<String> = sub.store.array("file_hashes").into_iter().filter_map(|h| h.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+            let known: BTreeSet<String> = sub
+                .store
+                .array("file_hashes")
+                .into_iter()
+                .filter_map(|h| {
+                    h.get("file_path")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect();
             for file in group {
                 if !known.contains(file) {
                     missing.push(file.clone());
@@ -1565,10 +2450,26 @@ impl Engine {
         if !missing.is_empty() {
             return Ok(Value::object(vec![
                 ("status".into(), Value::String("stale_db".into())),
-                ("changed_files".into(), Value::Array(changed.into_iter().map(Value::String).collect())),
-                ("missing_from_db".into(), Value::Array(missing.into_iter().map(Value::String).collect())),
-                ("message".into(), Value::String("Some changed files are missing from the analysis database.".into())),
-                ("hint".into(), Value::String("Run 'chisel update' first to include new or changed files.".into())),
+                (
+                    "changed_files".into(),
+                    Value::Array(changed.into_iter().map(Value::String).collect()),
+                ),
+                (
+                    "missing_from_db".into(),
+                    Value::Array(missing.into_iter().map(Value::String).collect()),
+                ),
+                (
+                    "message".into(),
+                    Value::String(
+                        "Some changed files are missing from the analysis database.".into(),
+                    ),
+                ),
+                (
+                    "hint".into(),
+                    Value::String(
+                        "Run 'chisel update' first to include new or changed files.".into(),
+                    ),
+                ),
             ]));
         }
         let all_functions = git.changed_functions_all(&diff_ref).unwrap_or_default();
@@ -1583,9 +2484,18 @@ impl Engine {
             let functions: BTreeMap<String, Vec<String>> = group
                 .iter()
                 .filter(|f| !untracked_code.contains(*f))
-                .filter_map(|f| all_functions.get(f).filter(|names| !names.is_empty()).map(|names| (f.clone(), names.clone())))
+                .filter_map(|f| {
+                    all_functions
+                        .get(f)
+                        .filter(|names| !names.is_empty())
+                        .map(|names| (f.clone(), names.clone()))
+                })
                 .collect();
-            let owned: BTreeSet<String> = group.iter().filter(|f| untracked_code.contains(*f)).cloned().collect();
+            let owned: BTreeSet<String> = group
+                .iter()
+                .filter(|f| untracked_code.contains(*f))
+                .cloned()
+                .collect();
             let mut part = sub.impacted(group, &functions, &owned);
             sub.attach_working_tree_hits(&mut part, group, &owned);
             rows.extend(part);
@@ -1613,18 +2523,32 @@ impl Engine {
         }
         let git = self.git.fork();
         let files = self.scan_code_files(&git);
-        let before: BTreeMap<String, String> = self.store.array("file_hashes").into_iter().filter_map(|row| {
-            Some((row.get("file_path")?.as_str()?.to_string(), row.get("hash")?.as_str()?.to_string()))
-        }).collect();
-        files.iter().filter(|rel| {
-            let content = fs::read(self.project_dir.join(rel)).unwrap_or_default();
-            let hash = sha256_hex(&content);
-            before.get(*rel).map(|h| h.as_str()) != Some(hash.as_str())
-        }).count()
+        let before: BTreeMap<String, String> = self
+            .store
+            .array("file_hashes")
+            .into_iter()
+            .filter_map(|row| {
+                Some((
+                    row.get("file_path")?.as_str()?.to_string(),
+                    row.get("hash")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        files
+            .iter()
+            .filter(|rel| {
+                let content = fs::read(self.project_dir.join(rel)).unwrap_or_default();
+                let hash = sha256_hex(&content);
+                before.get(*rel).map(|h| h.as_str()) != Some(hash.as_str())
+            })
+            .count()
     }
 
     pub(super) fn auto_plan(&mut self, name: &str, args: &Value) -> AutoPlan {
-        if !matches!(name, "diff_impact" | "suggest_tests" | "risk_map" | "test_gaps" | "triage") {
+        if !matches!(
+            name,
+            "diff_impact" | "suggest_tests" | "risk_map" | "test_gaps" | "triage"
+        ) {
             return AutoPlan::Off;
         }
         if args.get("auto_update").and_then(|v| v.as_bool()) != Some(true) {
@@ -1633,10 +2557,19 @@ impl Engine {
         // Another process (or a finished job) may have written the snapshot since it was read.
         let _ = self.store.reload();
         let running = job_lock().lock().ok().and_then(|jobs| {
-            jobs.iter().find(|j| j.storage == self.store.dir() && (j.status == "queued" || j.status == "running")).map(|j| j.id.clone())
+            jobs.iter()
+                .find(|j| {
+                    j.storage == self.store.dir() && (j.status == "queued" || j.status == "running")
+                })
+                .map(|j| j.id.clone())
         });
         if let Some(job_id) = running {
-            return AutoPlan::Queued { reason: "background_job_running", job_id, changed: 0, limit: self.auto_update_limit };
+            return AutoPlan::Queued {
+                reason: "background_job_running",
+                job_id,
+                changed: 0,
+                limit: self.auto_update_limit,
+            };
         }
         let changed = self.changed_file_count();
         if changed <= self.auto_update_limit {
@@ -1648,7 +2581,12 @@ impl Engine {
         }
         match self.start_job("update") {
             Ok(job) => match job.get("job_id").and_then(|v| v.as_str()) {
-                Some(id) => AutoPlan::Queued { reason: "too_many_changed_files", job_id: id.to_string(), changed, limit: self.auto_update_limit },
+                Some(id) => AutoPlan::Queued {
+                    reason: "too_many_changed_files",
+                    job_id: id.to_string(),
+                    changed,
+                    limit: self.auto_update_limit,
+                },
                 None => AutoPlan::Skip("too_many_changed_files"),
             },
             Err(_) => AutoPlan::Skip("too_many_changed_files"),
@@ -1664,7 +2602,12 @@ impl Engine {
                 };
                 (reason, hint, None)
             }
-            AutoPlan::Queued { reason, job_id, changed, limit } => {
+            AutoPlan::Queued {
+                reason,
+                job_id,
+                changed,
+                limit,
+            } => {
                 let hint = if reason == "background_job_running" {
                     format!("An update job ({job_id}) is already running; this answer is from the snapshot before it. Call job_status with job_id {job_id} until it is completed, then this tool again.")
                 } else {
@@ -1674,7 +2617,10 @@ impl Engine {
             }
             _ => return result,
         };
-        let mut extra: Vec<(crate::json::SharedStr, Value)> = vec![("auto_update_skip_reason".into(), Value::String(reason.into()))];
+        let mut extra: Vec<(crate::json::SharedStr, Value)> = vec![(
+            "auto_update_skip_reason".into(),
+            Value::String(reason.into()),
+        )];
         if let Some(id) = job {
             extra.push(("auto_update_job_id".into(), Value::String(id)));
         }
@@ -1703,7 +2649,11 @@ impl Engine {
             "history" => 20,
             _ => 100,
         };
-        let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(default).clamp(0, 1000);
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(default)
+            .clamp(0, 1000);
         match result {
             Value::Array(items) => {
                 if items.len() as i64 <= limit {
@@ -1711,7 +2661,10 @@ impl Engine {
                 }
                 let total = items.len() as i64;
                 Value::object(vec![
-                    ("items".into(), Value::Array(items.into_iter().take(limit as usize).collect())),
+                    (
+                        "items".into(),
+                        Value::Array(items.into_iter().take(limit as usize).collect()),
+                    ),
                     ("truncated".into(), Value::Bool(true)),
                     ("total".into(), Value::Int(total)),
                 ])
@@ -1721,7 +2674,8 @@ impl Engine {
                     if let Value::Array(items) = &pairs[pos].1 {
                         if items.len() as i64 > limit {
                             let total = items.len() as i64;
-                            let kept: Vec<Value> = items.iter().take(limit as usize).cloned().collect();
+                            let kept: Vec<Value> =
+                                items.iter().take(limit as usize).cloned().collect();
                             pairs[pos].1 = Value::Array(kept);
                             pairs.push(("truncated".into(), Value::Bool(true)));
                             pairs.push(("total".into(), Value::Int(total)));
@@ -1746,10 +2700,17 @@ impl Engine {
         if self.shards.iter().any(|(n, _)| n == name) {
             return None;
         }
-        let known: Vec<Value> = self.shards.iter().map(|(n, _)| Value::String(n.clone())).collect();
+        let known: Vec<Value> = self
+            .shards
+            .iter()
+            .map(|(n, _)| Value::String(n.clone()))
+            .collect();
         Some(Value::object(vec![
             ("status".into(), Value::String("error".into())),
-            ("message".into(), Value::String(format!("unknown shard: {name}"))),
+            (
+                "message".into(),
+                Value::String(format!("unknown shard: {name}")),
+            ),
             ("known_shards".into(), Value::Array(known)),
         ]))
     }
@@ -1776,11 +2737,19 @@ impl Engine {
     pub(super) fn dispatch_inner(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         if name == "suggest_tests" {
             let has_file = !argument_missing(args, "file_path", "string");
-            let has_dir = args.get("directory").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty());
+            let has_dir = args
+                .get("directory")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty());
             if has_file && has_dir {
                 return Ok(Value::object(vec![
                     ("status".into(), Value::String("error".into())),
-                    ("message".into(), Value::String("Provide only one of file_path or directory, not both.".into())),
+                    (
+                        "message".into(),
+                        Value::String(
+                            "Provide only one of file_path or directory, not both.".into(),
+                        ),
+                    ),
                 ]));
             }
             if !has_file && !has_dir {
@@ -1799,12 +2768,18 @@ impl Engine {
                 return Ok(err);
             }
         }
-        self.working_tree = args.get("working_tree").and_then(|v| v.as_bool()).unwrap_or(false);
+        self.working_tree = args
+            .get("working_tree")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if let Some(r) = args.get("ref").and_then(|v| v.as_str()) {
             if r.starts_with('-') {
                 return Ok(Value::object(vec![
                     ("status".into(), Value::String("error".into())),
-                    ("message".into(), Value::String("ref must not start with '-'".into())),
+                    (
+                        "message".into(),
+                        Value::String("ref must not start with '-'".into()),
+                    ),
                 ]));
             }
         }
@@ -1819,8 +2794,18 @@ impl Engine {
         if let Some(exclude) = args.get("exclude_new_file_boost").and_then(|v| v.as_bool()) {
             self.exclude_new_file_boost = exclude;
         }
-        self.diff_ref_override = args.get("ref").and_then(|v| v.as_str()).map(|s| s.to_string());
-        self.diff_since = if name == "diff_impact" { args.get("since").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()) } else { None };
+        self.diff_ref_override = args
+            .get("ref")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        self.diff_since = if name == "diff_impact" {
+            args.get("since")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
         if self.diff_since.is_some() && self.diff_ref_override.is_some() {
             return Ok(Value::object(vec![
                 ("status".into(), Value::String("error".into())),
@@ -1830,16 +2815,40 @@ impl Engine {
         self.reply_meta.clear();
         self.auto_update_limit = match args.get("auto_update_limit").and_then(|v| v.as_i64()) {
             Some(n) => n.max(0) as usize,
-            None => std::env::var("CHISEL_AUTO_UPDATE_LIMIT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_AUTO_UPDATE_LIMIT),
+            None => std::env::var("CHISEL_AUTO_UPDATE_LIMIT")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(DEFAULT_AUTO_UPDATE_LIMIT),
         };
         self.guard_rows.clear();
-        self.diff_limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(DEFAULT_DIFF_LIMIT).clamp(1, 1000) as usize;
-        self.impact_depth = args.get("depth").and_then(|v| v.as_i64()).map(|d| d.clamp(1, 3) as usize).unwrap_or(DEFAULT_IMPACT_DEPTH);
-        self.directory = args.get("directory").and_then(|v| v.as_str()).filter(|s| !s.is_empty() && *s != ".").map(|s| s.trim_end_matches('/').to_string());
-        self.exclude_tests = args.get("exclude_tests").and_then(|v| v.as_bool()).unwrap_or(true);
-        self.fallback_to_all = args.get("fallback_to_all").and_then(|v| v.as_bool()).unwrap_or(false);
+        self.diff_limit = args
+            .get("limit")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(DEFAULT_DIFF_LIMIT)
+            .clamp(1, 1000) as usize;
+        self.impact_depth = args
+            .get("depth")
+            .and_then(|v| v.as_i64())
+            .map(|d| d.clamp(1, 3) as usize)
+            .unwrap_or(DEFAULT_IMPACT_DEPTH);
+        self.directory = args
+            .get("directory")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(|s| s.trim_end_matches('/').to_string());
+        self.exclude_tests = args
+            .get("exclude_tests")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.fallback_to_all = args
+            .get("fallback_to_all")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         self.scope_file = if name == "test_gaps" {
-            args.get("file_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+            args.get("file_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
         } else {
             None
         };
@@ -1848,7 +2857,9 @@ impl Engine {
             let _ = self.update();
         }
         let result = match name {
-            "analyze" | "update" if self.call_budget.is_some() && !self.inline_jobs && self.shards.is_empty() => {
+            "analyze" | "update"
+                if self.call_budget.is_some() && !self.inline_jobs && self.shards.is_empty() =>
+            {
                 let budget = self.call_budget.unwrap_or_default();
                 self.run_bounded(name, budget)
             }
@@ -1875,10 +2886,24 @@ impl Engine {
             }
             "stale_tests" => self.stale_tests(),
             "stats" => {
-                let since = args.get("not_passed_since").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-                let platform = args.get("not_run_on").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-                let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(50).clamp(1, 1000) as usize;
-                let mut doc = self.stats_with(args.get("include_results").and_then(|v| v.as_bool()).unwrap_or(false))?;
+                let since = args
+                    .get("not_passed_since")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let platform = args
+                    .get("not_run_on")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(50)
+                    .clamp(1, 1000) as usize;
+                let mut doc = self.stats_with(
+                    args.get("include_results")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                )?;
                 if since.is_some() || platform.is_some() {
                     match self.result_coverage(since, platform, limit) {
                         Ok(extra) => {
@@ -1893,15 +2918,35 @@ impl Engine {
             }
             "record_result" => {
                 let id = args.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
-                let passed = args.get("passed").and_then(|v| v.as_bool()).unwrap_or(false);
+                let passed = args
+                    .get("passed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let duration = args.get("duration_ms").and_then(|v| v.as_f64());
                 let message = args.get("message").and_then(|v| v.as_str());
                 let platform = args.get("platform").and_then(|v| v.as_str());
                 self.record_result_with(id, passed, duration, message, platform)
             }
             "impact" => {
-                let files: Vec<String> = args.get("files").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-                let names: Vec<String> = args.get("functions").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+                let files: Vec<String> = args
+                    .get("files")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let names: Vec<String> = args
+                    .get("functions")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let mut functions: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 if !names.is_empty() {
                     for file in &files {
@@ -1912,16 +2957,28 @@ impl Engine {
                     self.aggregate_impact(&files, &functions)
                 } else {
                     self.store.reload()?;
-                    if !self.has_data() { return Ok(Self::no_data()); }
-                    Ok(Value::Array(self.impacted(&files, &functions, &BTreeSet::new())))
+                    if !self.has_data() {
+                        return Ok(Self::no_data());
+                    }
+                    Ok(Value::Array(self.impacted(
+                        &files,
+                        &functions,
+                        &BTreeSet::new(),
+                    )))
                 }
             }
             "test_gaps" => self.test_gaps(),
             "triage" => {
-                let cap = args.get("top_n").and_then(|v| v.as_i64()).or_else(|| args.get("limit").and_then(|v| v.as_i64())).unwrap_or(10);
+                let cap = args
+                    .get("top_n")
+                    .and_then(|v| v.as_i64())
+                    .or_else(|| args.get("limit").and_then(|v| v.as_i64()))
+                    .unwrap_or(10);
                 self.triage(cap)
-            },
-            "churn" | "ownership" | "coupling" | "history" | "who_reviews" => self.simple_file_tool(name, args),
+            }
+            "churn" | "ownership" | "coupling" | "history" | "who_reviews" => {
+                self.simple_file_tool(name, args)
+            }
             "optimize_storage" => {
                 self.drop_expired_locks();
                 self.store.save()?;
@@ -1948,12 +3005,18 @@ impl Engine {
                 let file = args.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
                 self.trace_tool(file, args.get("unit_name").and_then(|v| v.as_str()))
             }
-            "acquire_file_lock" | "release_file_lock" | "refresh_file_lock" | "check_file_lock" | "check_locks" | "list_file_locks" => {
-                self.file_lock_tool(name, args)
-            }
-            _ => Err(format!("unknown tool: {name}. Valid tools: {}", crate::schemas::TOOL_NAMES.join(", "))),
+            "acquire_file_lock" | "release_file_lock" | "refresh_file_lock" | "check_file_lock"
+            | "check_locks" | "list_file_locks" => self.file_lock_tool(name, args),
+            _ => Err(format!(
+                "unknown tool: {name}. Valid tools: {}",
+                crate::schemas::TOOL_NAMES.join(", ")
+            )),
         }?;
-        let result = if name == "diff_impact" { self.shape_diff_impact(result) } else { result };
+        let result = if name == "diff_impact" {
+            self.shape_diff_impact(result)
+        } else {
+            result
+        };
         let limited = self.apply_limit(name, args, result);
         let finished = self.finish_auto(auto, compact_risk_rows(name, limited));
         Ok(self.with_reply_meta(finished))
@@ -1965,14 +3028,24 @@ impl Engine {
     /// the files in `auto_updated`. `auto_update: false` keeps the `stale_db` answer.
     fn diff_impact_refreshing(&mut self, args: &Value) -> Result<Value, String> {
         let first = self.diff_impact()?;
-        if args.get("auto_update").is_some() || !self.shards.is_empty() || first.get("status").and_then(|v| v.as_str()) != Some("stale_db") {
+        if args.get("auto_update").is_some()
+            || !self.shards.is_empty()
+            || first.get("status").and_then(|v| v.as_str()) != Some("stale_db")
+        {
             return Ok(first);
         }
-        let changed = first.get("changed_files").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(usize::MAX);
+        let changed = first
+            .get("changed_files")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(usize::MAX);
         if changed > self.auto_update_limit {
             return Ok(first);
         }
-        let missing = first.get("missing_from_db").cloned().unwrap_or(Value::Array(Vec::new()));
+        let missing = first
+            .get("missing_from_db")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new()));
         if self.update().is_err() {
             return Ok(first);
         }
@@ -2019,14 +3092,21 @@ impl Engine {
             gaps.sort_by(|a, b| {
                 let sa = a.get("churn_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let sb = b.get("churn_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal).then_with(|| {
-                    a.get("file_path").and_then(|v| v.as_str()).unwrap_or("").cmp(b.get("file_path").and_then(|v| v.as_str()).unwrap_or(""))
-                })
+                sb.partial_cmp(&sa)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a.get("file_path")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .cmp(b.get("file_path").and_then(|v| v.as_str()).unwrap_or(""))
+                    })
             });
             return Ok(Value::Array(gaps));
         }
         self.store.reload()?;
-        if !self.has_data() { return Ok(Self::no_data()); }
+        if !self.has_data() {
+            return Ok(Self::no_data());
+        }
         Ok(Value::Array(self.gap_rows()))
     }
 
@@ -2042,27 +3122,50 @@ impl Engine {
         for row in self.store.rows("churn") {
             let path = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
             let unit = row.get("unit_name").and_then(|v| v.as_str()).unwrap_or("");
-            let score = row.get("churn_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let commits = row.get("commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
+            let score = row
+                .get("churn_score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let commits = row
+                .get("commit_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
             churn_by.insert((path, unit), (score, commits));
         }
-        let gtest_files: BTreeSet<&str> = self.store.rows("test_units").iter().filter_map(|u| {
-            if u.get("framework").and_then(|v| v.as_str()) == Some("gtest") {
-                u.get("file_path").and_then(|v| v.as_str())
-            } else {
-                None
-            }
-        }).collect();
+        let gtest_files: BTreeSet<&str> = self
+            .store
+            .rows("test_units")
+            .iter()
+            .filter_map(|u| {
+                if u.get("framework").and_then(|v| v.as_str()) == Some("gtest") {
+                    u.get("file_path").and_then(|v| v.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let mut gaps = Vec::new();
         for u in self.store.rows("code_units") {
             let path = u.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(file) = &self.scope_file {
-                if path != file.as_str() { continue; }
+                if path != file.as_str() {
+                    continue;
+                }
             } else if let Some(dir) = &self.directory {
-                if !path_in_directory(path, dir) { continue; }
+                if !path_in_directory(path, dir) {
+                    continue;
+                }
             }
-            if is_test_unit_row(u) && self.exclude_tests { continue; }
-            if self.exclude_tests && (looks_like_test(path) || gtest_files.contains(path) || is_test_support_path(path)) { continue; }
+            if is_test_unit_row(u) && self.exclude_tests {
+                continue;
+            }
+            if self.exclude_tests
+                && (looks_like_test(path)
+                    || gtest_files.contains(path)
+                    || is_test_support_path(path))
+            {
+                continue;
+            }
             let id = u.get("id").and_then(|v| v.as_str()).unwrap_or("");
             if covered.contains(id) {
                 continue;
@@ -2075,9 +3178,20 @@ impl Engine {
                 ("id".into(), Value::String(id.into())),
                 ("file_path".into(), Value::String(path.into())),
                 ("name".into(), Value::String(name.into())),
-                ("unit_type".into(), u.get("unit_type").cloned().unwrap_or(Value::String("function".into()))),
-                ("line_start".into(), u.get("line_start").cloned().unwrap_or(Value::Int(0))),
-                ("line_end".into(), u.get("line_end").cloned().unwrap_or(Value::Int(0))),
+                (
+                    "unit_type".into(),
+                    u.get("unit_type")
+                        .cloned()
+                        .unwrap_or(Value::String("function".into())),
+                ),
+                (
+                    "line_start".into(),
+                    u.get("line_start").cloned().unwrap_or(Value::Int(0)),
+                ),
+                (
+                    "line_end".into(),
+                    u.get("line_end").cloned().unwrap_or(Value::Int(0)),
+                ),
                 ("churn_score".into(), Value::Float(churn_score)),
                 ("commit_count".into(), Value::Int(commit_count)),
             ]));
@@ -2085,15 +3199,17 @@ impl Engine {
         gaps.sort_by(|a, b| {
             let sa = a.get("churn_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let sb = b.get("churn_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal).then_with(|| {
-                let fa = a.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-                let fb = b.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-                fa.cmp(fb).then_with(|| {
-                    let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let nb = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    na.cmp(nb)
+            sb.partial_cmp(&sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    let fa = a.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+                    let fb = b.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+                    fa.cmp(fb).then_with(|| {
+                        let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let nb = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        na.cmp(nb)
+                    })
                 })
-            })
         });
         gaps
     }
@@ -2101,13 +3217,20 @@ impl Engine {
     pub(super) fn stale_rows(&mut self) -> Vec<Value> {
         self.absorb_parent_overlay();
         let edges = self.store.array("test_edges");
-        let ids: BTreeSet<String> = self.store.array("code_units").into_iter().filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+        let ids: BTreeSet<String> = self
+            .store
+            .array("code_units")
+            .into_iter()
+            .filter_map(|u| u.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
         let tests = self.store.array("test_units");
         let shard_of = self.shard_view.clone();
         let mut stale = Vec::new();
         for e in &edges {
             let code_id = e.get("code_id").and_then(|v| v.as_str()).unwrap_or("");
-            if ids.contains(code_id) { continue; }
+            if ids.contains(code_id) {
+                continue;
+            }
             if let Some((shard, shards)) = &shard_of {
                 if let Some(code_file) = e.get("code_file").and_then(|v| v.as_str()) {
                     if shard_owner(code_file, shards) != shard.as_str() {
@@ -2116,12 +3239,22 @@ impl Engine {
                 }
             }
             let tid = e.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
-            let name = tests.iter().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid)).and_then(|t| t.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+            let name = tests
+                .iter()
+                .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid))
+                .and_then(|t| t.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             stale.push(Value::object(vec![
                 ("test_id".into(), Value::String(tid.into())),
                 ("test_name".into(), Value::String(name.into())),
                 ("missing_code_id".into(), Value::String(code_id.into())),
-                ("edge_type".into(), e.get("edge_type").cloned().unwrap_or(Value::String("import".into()))),
+                (
+                    "edge_type".into(),
+                    e.get("edge_type")
+                        .cloned()
+                        .unwrap_or(Value::String("import".into())),
+                ),
             ]));
         }
         self.append_working_tree_stale(&mut stale);
@@ -2135,13 +3268,24 @@ impl Engine {
             if risk.get("status").and_then(|v| v.as_str()) == Some("no_data") {
                 return Ok(risk);
             }
-            let mut top = risk.get("files").and_then(|v| v.as_array()).unwrap_or(&[]).to_vec();
+            let mut top = risk
+                .get("files")
+                .and_then(|v| v.as_array())
+                .unwrap_or(&[])
+                .to_vec();
             let mut truncated = false;
             if top.len() > cap {
                 top.truncate(cap);
                 truncated = true;
             }
-            let top_paths: BTreeSet<String> = top.iter().filter_map(|f| f.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
+            let top_paths: BTreeSet<String> = top
+                .iter()
+                .filter_map(|f| {
+                    f.get("file_path")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect();
             let mut gaps = Vec::new();
             let mut stale = Vec::new();
             let mut edges = 0i64;
@@ -2149,7 +3293,9 @@ impl Engine {
             for name in self.snapshot_names() {
                 let mut sub = self.open_shard(&name)?;
                 gaps.extend(sub.gap_rows().into_iter().filter(|g| {
-                    g.get("file_path").and_then(|v| v.as_str()).is_some_and(|p| top_paths.contains(p))
+                    g.get("file_path")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|p| top_paths.contains(p))
                 }));
                 stale.extend(sub.stale_rows());
                 edges += sub.store.array_len("test_edges") as i64;
@@ -2159,16 +3305,25 @@ impl Engine {
                 ("top_risk_files".into(), Value::Array(top.clone())),
                 ("test_gaps".into(), Value::Array(gaps.clone())),
                 ("stale_tests".into(), Value::Array(stale.clone())),
-                ("summary".into(), Value::object(vec![
-                    ("files_triaged".into(), Value::Int(top.len() as i64)),
-                    ("total_test_gaps".into(), Value::Int(gaps.len() as i64)),
-                    ("total_stale_tests".into(), Value::Int(stale.len() as i64)),
-                    ("test_edge_count".into(), Value::Int(edges)),
-                    ("test_result_count".into(), Value::Int(results)),
-                    ("coupling_threshold".into(), Value::Int(impact::coupling_threshold(0))),
-                    ("cross_shard_test_edges".into(), Value::Int(self.store.array_len("test_edges") as i64)),
-                    ("active_locks".into(), Value::Int(0)),
-                ])),
+                (
+                    "summary".into(),
+                    Value::object(vec![
+                        ("files_triaged".into(), Value::Int(top.len() as i64)),
+                        ("total_test_gaps".into(), Value::Int(gaps.len() as i64)),
+                        ("total_stale_tests".into(), Value::Int(stale.len() as i64)),
+                        ("test_edge_count".into(), Value::Int(edges)),
+                        ("test_result_count".into(), Value::Int(results)),
+                        (
+                            "coupling_threshold".into(),
+                            Value::Int(impact::coupling_threshold(0)),
+                        ),
+                        (
+                            "cross_shard_test_edges".into(),
+                            Value::Int(self.store.array_len("test_edges") as i64),
+                        ),
+                        ("active_locks".into(), Value::Int(0)),
+                    ]),
+                ),
             ];
             if truncated {
                 body.push(("truncated".into(), Value::Bool(true)));
@@ -2176,17 +3331,36 @@ impl Engine {
             return Ok(Value::object(body));
         }
         self.store.reload()?;
-        if !self.has_data() { return Ok(Self::no_data()); }
+        if !self.has_data() {
+            return Ok(Self::no_data());
+        }
         let risk = self.risk_map_with(false)?;
-        let mut top = risk.get("files").and_then(|v| v.as_array()).unwrap_or(&[]).to_vec();
+        let mut top = risk
+            .get("files")
+            .and_then(|v| v.as_array())
+            .unwrap_or(&[])
+            .to_vec();
         let mut truncated = top.len() > cap;
         if top.len() > cap {
             top.truncate(cap);
         }
-        let top_paths: BTreeSet<String> = top.iter().filter_map(|f| f.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).collect();
-        let mut gaps: Vec<Value> = self.gap_rows().into_iter().filter(|g| {
-            g.get("file_path").and_then(|v| v.as_str()).is_some_and(|p| top_paths.contains(p))
-        }).collect();
+        let top_paths: BTreeSet<String> = top
+            .iter()
+            .filter_map(|f| {
+                f.get("file_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
+        let mut gaps: Vec<Value> = self
+            .gap_rows()
+            .into_iter()
+            .filter(|g| {
+                g.get("file_path")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|p| top_paths.contains(p))
+            })
+            .collect();
         if gaps.len() > cap {
             gaps.truncate(cap);
             truncated = true;
@@ -2201,15 +3375,30 @@ impl Engine {
             ("top_risk_files".into(), Value::Array(top.clone())),
             ("test_gaps".into(), Value::Array(gaps.clone())),
             ("stale_tests".into(), Value::Array(stale.clone())),
-            ("summary".into(), Value::object(vec![
-                ("files_triaged".into(), Value::Int(top.len() as i64)),
-                ("total_test_gaps".into(), Value::Int(gaps.len() as i64)),
-                ("total_stale_tests".into(), Value::Int(stale.len() as i64)),
-                ("test_edge_count".into(), Value::Int(self.store.array_len("test_edges") as i64)),
-                ("test_result_count".into(), Value::Int(self.store.array_len("test_results") as i64)),
-                ("coupling_threshold".into(), Value::Int(impact::coupling_threshold(commits_n))),
-                ("active_locks".into(), Value::Int(self.active_locks().len() as i64)),
-            ])),
+            (
+                "summary".into(),
+                Value::object(vec![
+                    ("files_triaged".into(), Value::Int(top.len() as i64)),
+                    ("total_test_gaps".into(), Value::Int(gaps.len() as i64)),
+                    ("total_stale_tests".into(), Value::Int(stale.len() as i64)),
+                    (
+                        "test_edge_count".into(),
+                        Value::Int(self.store.array_len("test_edges") as i64),
+                    ),
+                    (
+                        "test_result_count".into(),
+                        Value::Int(self.store.array_len("test_results") as i64),
+                    ),
+                    (
+                        "coupling_threshold".into(),
+                        Value::Int(impact::coupling_threshold(commits_n)),
+                    ),
+                    (
+                        "active_locks".into(),
+                        Value::Int(self.active_locks().len() as i64),
+                    ),
+                ]),
+            ),
         ];
         if truncated {
             body.push(("truncated".into(), Value::Bool(true)));
@@ -2224,15 +3413,36 @@ impl Engine {
             return sub.simple_file_tool(name, args);
         }
         self.store.reload()?;
-        if !self.has_data() { return Ok(Self::no_data()); }
+        if !self.has_data() {
+            return Ok(Self::no_data());
+        }
         match name {
             "churn" => {
-                let unit = args.get("unit_name").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-                let mut rows: Vec<Value> = self.store.churn_for_file(file).into_iter().cloned().collect();
+                let unit = args
+                    .get("unit_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let mut rows: Vec<Value> = self
+                    .store
+                    .churn_for_file(file)
+                    .into_iter()
+                    .cloned()
+                    .collect();
                 if let Some(unit) = unit {
-                    rows.retain(|c| c.get("unit_name").and_then(|v| v.as_str()).unwrap_or("") == unit);
+                    rows.retain(|c| {
+                        c.get("unit_name").and_then(|v| v.as_str()).unwrap_or("") == unit
+                    });
                 } else {
-                    let file_rows: Vec<Value> = rows.iter().filter(|c| c.get("unit_name").and_then(|v| v.as_str()).unwrap_or("").is_empty()).cloned().collect();
+                    let file_rows: Vec<Value> = rows
+                        .iter()
+                        .filter(|c| {
+                            c.get("unit_name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .is_empty()
+                        })
+                        .cloned()
+                        .collect();
                     if !file_rows.is_empty() {
                         rows = file_rows;
                     }
@@ -2242,7 +3452,10 @@ impl Engine {
             "history" => Ok(Value::Array(self.history_rows(file))),
             "ownership" => Ok(Value::Array(self.ownership_rows(file))),
             "who_reviews" => Ok(Value::Array(self.reviewer_rows(file))),
-            "coupling" => Ok(self.coupling_row(file, args.get("min_count").and_then(|v| v.as_i64()).unwrap_or(3))),
+            "coupling" => Ok(self.coupling_row(
+                file,
+                args.get("min_count").and_then(|v| v.as_i64()).unwrap_or(3),
+            )),
             _ => Err("unreachable".into()),
         }
     }
@@ -2252,17 +3465,53 @@ impl Engine {
         let files = self.store.array("commit_files");
         let mut rows = Vec::new();
         for f in &files {
-            if f.get("path").and_then(|v| v.as_str()) != Some(file) { continue; }
+            if f.get("path").and_then(|v| v.as_str()) != Some(file) {
+                continue;
+            }
             let hash = f.get("hash").and_then(|v| v.as_str()).unwrap_or("");
-            let Some(c) = commits.iter().find(|c| c.get("hash").and_then(|v| v.as_str()) == Some(hash)) else { continue };
+            let Some(c) = commits
+                .iter()
+                .find(|c| c.get("hash").and_then(|v| v.as_str()) == Some(hash))
+            else {
+                continue;
+            };
             rows.push(Value::object(vec![
-                ("hash".into(), c.get("hash").cloned().unwrap_or(Value::String(hash.into()))),
-                ("author".into(), c.get("author").cloned().unwrap_or(Value::String(String::new()))),
-                ("author_email".into(), c.get("author_email").cloned().unwrap_or(Value::String(String::new()))),
-                ("date".into(), c.get("date").cloned().unwrap_or(Value::String(String::new()))),
-                ("message".into(), c.get("message").cloned().unwrap_or(Value::String(String::new()))),
-                ("insertions".into(), f.get("insertions").cloned().unwrap_or(Value::Int(0))),
-                ("deletions".into(), f.get("deletions").cloned().unwrap_or(Value::Int(0))),
+                (
+                    "hash".into(),
+                    c.get("hash").cloned().unwrap_or(Value::String(hash.into())),
+                ),
+                (
+                    "author".into(),
+                    c.get("author")
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                ),
+                (
+                    "author_email".into(),
+                    c.get("author_email")
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                ),
+                (
+                    "date".into(),
+                    c.get("date")
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                ),
+                (
+                    "message".into(),
+                    c.get("message")
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                ),
+                (
+                    "insertions".into(),
+                    f.get("insertions").cloned().unwrap_or(Value::Int(0)),
+                ),
+                (
+                    "deletions".into(),
+                    f.get("deletions").cloned().unwrap_or(Value::Int(0)),
+                ),
             ]));
         }
         rows.sort_by(|a, b| {
@@ -2274,33 +3523,69 @@ impl Engine {
     }
 
     pub(super) fn ownership_rows(&self, file: &str) -> Vec<Value> {
-        let hash = self.store.array("file_hashes").into_iter().find(|h| h.get("file_path").and_then(|v| v.as_str()) == Some(file)).and_then(|h| h.get("hash").and_then(|v| v.as_str()).map(|s| s.to_string())).unwrap_or_default();
+        let hash = self
+            .store
+            .array("file_hashes")
+            .into_iter()
+            .find(|h| h.get("file_path").and_then(|v| v.as_str()) == Some(file))
+            .and_then(|h| {
+                h.get("hash")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default();
         let mut lines: BTreeMap<String, (i64, String)> = BTreeMap::new();
         let mut total = 0i64;
         for b in self.store.array("blame") {
-            if b.get("file_path").and_then(|v| v.as_str()) != Some(file) { continue; }
-            if b.get("content_hash").and_then(|v| v.as_str()) != Some(hash.as_str()) { continue; }
-            let author = b.get("author").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if author.is_empty() { continue; }
-            let email = b.get("author_email").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if b.get("file_path").and_then(|v| v.as_str()) != Some(file) {
+                continue;
+            }
+            if b.get("content_hash").and_then(|v| v.as_str()) != Some(hash.as_str()) {
+                continue;
+            }
+            let author = b
+                .get("author")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if author.is_empty() {
+                continue;
+            }
+            let email = b
+                .get("author_email")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let ls = b.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0);
             let le = b.get("line_end").and_then(|v| v.as_i64()).unwrap_or(ls);
             let n = (le - ls + 1).max(0);
             let slot = lines.entry(author).or_insert((0, email.clone()));
             slot.0 += n;
-            if !email.is_empty() { slot.1 = email; }
+            if !email.is_empty() {
+                slot.1 = email;
+            }
             total += n;
         }
-        let mut rows: Vec<Value> = lines.into_iter().map(|(author, (count, email))| {
-            let pct = if total > 0 { count as f64 / total as f64 * 100.0 } else { 0.0 };
-            Value::object(vec![
-                ("author".into(), Value::String(author)),
-                ("author_email".into(), Value::String(email)),
-                ("line_count".into(), Value::Int(count)),
-                ("percentage".into(), Value::Float(crate::json::py_round(pct, 2))),
-                ("role".into(), Value::String("original_author".into())),
-            ])
-        }).collect();
+        let mut rows: Vec<Value> = lines
+            .into_iter()
+            .map(|(author, (count, email))| {
+                let pct = if total > 0 {
+                    count as f64 / total as f64 * 100.0
+                } else {
+                    0.0
+                };
+                Value::object(vec![
+                    ("author".into(), Value::String(author)),
+                    ("author_email".into(), Value::String(email)),
+                    ("line_count".into(), Value::Int(count)),
+                    (
+                        "percentage".into(),
+                        Value::Float(crate::json::py_round(pct, 2)),
+                    ),
+                    ("role".into(), Value::String("original_author".into())),
+                ])
+            })
+            .collect();
         rows.sort_by(|a, b| {
             let la = a.get("line_count").and_then(|v| v.as_i64()).unwrap_or(0);
             let lb = b.get("line_count").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -2311,7 +3596,9 @@ impl Engine {
 
     pub(super) fn reviewer_rows(&self, file: &str) -> Vec<Value> {
         let history = self.history_rows(file);
-        if history.is_empty() { return Vec::new(); }
+        if history.is_empty() {
+            return Vec::new();
+        }
         let now = impact::now_unix();
         struct ReviewerTotals {
             commits: i64,
@@ -2324,9 +3611,21 @@ impl Engine {
         }
         let mut stats: BTreeMap<String, ReviewerTotals> = BTreeMap::new();
         for c in &history {
-            let author = c.get("author").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let email = c.get("author_email").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let date = c.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let author = c
+                .get("author")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let email = c
+                .get("author_email")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let date = c
+                .get("date")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let ins = c.get("insertions").and_then(|v| v.as_i64()).unwrap_or(0);
             let del = c.get("deletions").and_then(|v| v.as_i64()).unwrap_or(0);
             let slot = stats.entry(author).or_insert(ReviewerTotals {
@@ -2339,7 +3638,9 @@ impl Engine {
                 last_ts: 0.0,
             });
             slot.commits += 1;
-            if !email.is_empty() { slot.email = email; }
+            if !email.is_empty() {
+                slot.email = email;
+            }
             slot.insertions += ins;
             slot.deletions += del;
             if let Some(ts) = impact::parse_iso_unix(&date) {
@@ -2354,21 +3655,38 @@ impl Engine {
             }
         }
         let total: f64 = stats.values().map(|s| s.score).sum();
-        let mut rows: Vec<Value> = stats.into_iter().map(|(author, totals)| {
-            let days = if totals.last_ts > 0.0 { Some(crate::json::py_round((now - totals.last_ts) / 86400.0, 0) as i64) } else { None };
-            let pct = if total > 0.0 { totals.score / total * 100.0 } else { 0.0 };
-            Value::object(vec![
-                ("author".into(), Value::String(author)),
-                ("author_email".into(), Value::String(totals.email)),
-                ("recent_commits".into(), Value::Int(totals.commits)),
-                ("last_commit_date".into(), Value::String(totals.last_date)),
-                ("days_since_last_commit".into(), days.map(Value::Int).unwrap_or(Value::Null)),
-                ("insertions".into(), Value::Int(totals.insertions)),
-                ("deletions".into(), Value::Int(totals.deletions)),
-                ("percentage".into(), Value::Float(crate::json::py_round(pct, 2))),
-                ("role".into(), Value::String("suggested_reviewer".into())),
-            ])
-        }).collect();
+        let mut rows: Vec<Value> = stats
+            .into_iter()
+            .map(|(author, totals)| {
+                let days = if totals.last_ts > 0.0 {
+                    Some(crate::json::py_round((now - totals.last_ts) / 86400.0, 0) as i64)
+                } else {
+                    None
+                };
+                let pct = if total > 0.0 {
+                    totals.score / total * 100.0
+                } else {
+                    0.0
+                };
+                Value::object(vec![
+                    ("author".into(), Value::String(author)),
+                    ("author_email".into(), Value::String(totals.email)),
+                    ("recent_commits".into(), Value::Int(totals.commits)),
+                    ("last_commit_date".into(), Value::String(totals.last_date)),
+                    (
+                        "days_since_last_commit".into(),
+                        days.map(Value::Int).unwrap_or(Value::Null),
+                    ),
+                    ("insertions".into(), Value::Int(totals.insertions)),
+                    ("deletions".into(), Value::Int(totals.deletions)),
+                    (
+                        "percentage".into(),
+                        Value::Float(crate::json::py_round(pct, 2)),
+                    ),
+                    ("role".into(), Value::String("suggested_reviewer".into())),
+                ])
+            })
+            .collect();
         rows.sort_by(|a, b| {
             let pa = a.get("percentage").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let pb = b.get("percentage").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -2378,37 +3696,71 @@ impl Engine {
     }
 
     pub(super) fn coupling_row(&self, file: &str, min_count: i64) -> Value {
-        let query_min: i64 = store::meta_get(&self.store.doc, "co_change_query_min").and_then(|s| s.parse().ok()).unwrap_or(3);
+        let query_min: i64 = store::meta_get(&self.store.doc, "co_change_query_min")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3);
         let effective = min_count.max(query_min);
         let mut partners = Vec::new();
         let mut exists_cache: HashMap<String, bool> = HashMap::new();
         for c in self.store.co_for_file(file) {
-            let n = c.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
-            if n < effective { continue; }
+            let n = c
+                .get("co_commit_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            if n < effective {
+                continue;
+            }
             let a = c.get("file_a").and_then(|v| v.as_str()).unwrap_or("");
             let b = c.get("file_b").and_then(|v| v.as_str()).unwrap_or("");
-            let other = if a == file { b } else if b == file { a } else { continue };
+            let other = if a == file {
+                b
+            } else if b == file {
+                a
+            } else {
+                continue;
+            };
             if !cached_exists(&mut exists_cache, &self.project_dir, other) {
                 continue;
             }
             partners.push(c.clone());
         }
         partners.sort_by(|a, b| {
-            let na = a.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
-            let nb = b.get("co_commit_count").and_then(|v| v.as_i64()).unwrap_or(0);
+            let na = a
+                .get("co_commit_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let nb = b
+                .get("co_commit_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
             nb.cmp(&na)
         });
         let mut neighbors = BTreeSet::new();
         for e in self.store.rows("import_edges") {
-            let a = e.get("importer_file").and_then(|v| v.as_str()).unwrap_or("");
-            let b = e.get("imported_file").and_then(|v| v.as_str()).unwrap_or("");
-            if a == file && b != file && cached_exists(&mut exists_cache, &self.project_dir, b) { neighbors.insert(b.to_string()); }
-            if b == file && a != file && cached_exists(&mut exists_cache, &self.project_dir, a) { neighbors.insert(a.to_string()); }
+            let a = e
+                .get("importer_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let b = e
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if a == file && b != file && cached_exists(&mut exists_cache, &self.project_dir, b) {
+                neighbors.insert(b.to_string());
+            }
+            if b == file && a != file && cached_exists(&mut exists_cache, &self.project_dir, a) {
+                neighbors.insert(a.to_string());
+            }
         }
         let untracked = self.working_tree && self.store.hash_for_file(file).is_empty();
         if untracked && neighbors.is_empty() {
             if let Ok(text) = fs::read_to_string(self.project_dir.join(file)) {
-                for dep in extract::extract_deps_in(file, &text, Some(&self.project_dir), self.allow_repo_extractor) {
+                for dep in extract::extract_deps_in(
+                    file,
+                    &text,
+                    Some(&self.project_dir),
+                    self.allow_repo_extractor,
+                ) {
                     if dep.dep_type == "import" {
                         if let Some(module) = dep.module_path {
                             if neighbors.len() < 20 {
@@ -2423,18 +3775,43 @@ impl Engine {
         let imp_len = neighbors.len() as f64;
         let co_norm = (co_len / impact::COCHANGE_CAP).min(1.0);
         let import_norm = (imp_len / impact::IMPORT_CAP).min(1.0);
-        let effective_coupling = co_norm.max(import_norm).max(0.5 * co_norm + 0.5 * import_norm);
+        let effective_coupling = co_norm
+            .max(import_norm)
+            .max(0.5 * co_norm + 0.5 * import_norm);
         let mut body = vec![
             ("co_change_partners".into(), Value::Array(partners)),
-            ("import_partners".into(), Value::Array(neighbors.into_iter().map(|f| Value::object(vec![("file".into(), Value::String(f))])).collect())),
+            (
+                "import_partners".into(),
+                Value::Array(
+                    neighbors
+                        .into_iter()
+                        .map(|f| Value::object(vec![("file".into(), Value::String(f))]))
+                        .collect(),
+                ),
+            ),
             ("co_change_breadth".into(), Value::Int(co_len as i64)),
             ("import_breadth".into(), Value::Int(imp_len as i64)),
-            ("cochange_coupling".into(), Value::Float(crate::json::py_round(co_norm, 4))),
-            ("import_coupling".into(), Value::Float(crate::json::py_round(import_norm, 4))),
-            ("effective_coupling".into(), Value::Float(crate::json::py_round(effective_coupling, 4))),
+            (
+                "cochange_coupling".into(),
+                Value::Float(crate::json::py_round(co_norm, 4)),
+            ),
+            (
+                "import_coupling".into(),
+                Value::Float(crate::json::py_round(import_norm, 4)),
+            ),
+            (
+                "effective_coupling".into(),
+                Value::Float(crate::json::py_round(effective_coupling, 4)),
+            ),
         ];
         if untracked {
-            body.push(("note".into(), Value::String("working_tree: import_partners from on-disk scan (not yet in DB import graph)".into())));
+            body.push((
+                "note".into(),
+                Value::String(
+                    "working_tree: import_partners from on-disk scan (not yet in DB import graph)"
+                        .into(),
+                ),
+            ));
         }
         Value::object(body)
     }
@@ -2451,13 +3828,28 @@ impl Engine {
                     }
                 }
             }
-            return Ok(Value::object(merged.into_iter().map(|(k, v)| (crate::json::SharedStr::from(k), v)).collect()));
+            return Ok(Value::object(
+                merged
+                    .into_iter()
+                    .map(|(k, v)| (crate::json::SharedStr::from(k), v))
+                    .collect(),
+            ));
         }
         self.store.reload()?;
         if !self.has_data() {
             return Ok(Self::no_data());
         }
-        let mut files: Vec<String> = self.store.array("file_hashes").into_iter().filter_map(|h| h.get("file_path").and_then(|v| v.as_str()).map(|s| s.to_string())).filter(|p| path_in_directory(p, dir) && !looks_like_test(p)).collect();
+        let mut files: Vec<String> = self
+            .store
+            .array("file_hashes")
+            .into_iter()
+            .filter_map(|h| {
+                h.get("file_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            })
+            .filter(|p| path_in_directory(p, dir) && !looks_like_test(p))
+            .collect();
         files.sort();
         files.dedup();
         let mut pairs = Vec::new();
@@ -2465,13 +3857,15 @@ impl Engine {
             let suggested = self.suggest_tests(&file)?;
             if let Some(rows) = suggested.as_array() {
                 if !rows.is_empty() {
-                    pairs.push((crate::json::SharedStr::from(file), Value::Array(rows.to_vec())));
+                    pairs.push((
+                        crate::json::SharedStr::from(file),
+                        Value::Array(rows.to_vec()),
+                    ));
                 }
             }
         }
         Ok(Value::object(pairs))
     }
-
 }
 
 /// `risk_map` and `triage` rows with their no-signal fields dropped (see `impact::compact_risk_row`).
@@ -2508,9 +3902,22 @@ pub(super) fn sort_by_tier(rows: &mut [Value]) {
     rows.sort_by(|a, b| {
         row_tier(a)
             .cmp(&row_tier(b))
-            .then_with(|| num(b, "score").partial_cmp(&num(a, "score")).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| num(b, "units").partial_cmp(&num(a, "units")).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| a.get("test_id").and_then(|v| v.as_str()).unwrap_or("").cmp(b.get("test_id").and_then(|v| v.as_str()).unwrap_or("")))
+            .then_with(|| {
+                num(b, "score")
+                    .partial_cmp(&num(a, "score"))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                num(b, "units")
+                    .partial_cmp(&num(a, "units"))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                a.get("test_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .cmp(b.get("test_id").and_then(|v| v.as_str()).unwrap_or(""))
+            })
     });
 }
 
@@ -2521,13 +3928,21 @@ pub(super) fn sort_by_tier(rows: &mut [Value]) {
 /// are scaled so the best row keeps the best edge weight, so a diff with one changed unit
 /// keeps its scores and order. Rows that reach no unit (co-change, import graph) keep their
 /// score at the rarest unit's factor. `units` is set when a test reaches two or more.
-pub(super) fn rank_by_breadth(rows: &mut [Value], reach: &[(String, String, f64)], total_tests: usize) {
+pub(super) fn rank_by_breadth(
+    rows: &mut [Value],
+    reach: &[(String, String, f64)],
+    total_tests: usize,
+) {
     if rows.is_empty() {
         return;
     }
     let mut per: HashMap<&str, HashMap<&str, f64>> = HashMap::new();
     for (tid, unit, w) in reach {
-        let slot = per.entry(tid.as_str()).or_default().entry(unit.as_str()).or_insert(0.0);
+        let slot = per
+            .entry(tid.as_str())
+            .or_default()
+            .entry(unit.as_str())
+            .or_insert(0.0);
         if *w > *slot {
             *slot = *w;
         }
@@ -2541,9 +3956,17 @@ pub(super) fn rank_by_breadth(rows: &mut [Value], reach: &[(String, String, f64)
     let most = fan.values().copied().max().unwrap_or(1);
     let t = total_tests.max(most) as f64;
     let idf = |u: &str| (1.0 + t / *fan.get(u).unwrap_or(&1) as f64).ln();
-    let idf_max = fan.keys().map(|u| idf(u)).fold(0.0f64, f64::max).max(f64::MIN_POSITIVE);
+    let idf_max = fan
+        .keys()
+        .map(|u| idf(u))
+        .fold(0.0f64, f64::max)
+        .max(f64::MIN_POSITIVE);
     let score_of = |v: &Value| v.get("score").and_then(|x| x.as_f64()).unwrap_or(0.0);
-    let w_top = rows.iter().filter(|r| row_tier(r) >= 0).map(score_of).fold(0.0f64, f64::max);
+    let w_top = rows
+        .iter()
+        .filter(|r| row_tier(r) >= 0)
+        .map(score_of)
+        .fold(0.0f64, f64::max);
     let raws: Vec<Option<f64>> = rows
         .iter()
         .map(|r| {
@@ -2565,7 +3988,11 @@ pub(super) fn rank_by_breadth(rows: &mut [Value], reach: &[(String, String, f64)
         let Some(raw) = raw else { continue };
         let score = ((raw / raw_max * w_top) * 1000.0).round() / 1000.0;
         r.insert("score", Value::Float(score));
-        let tid = r.get("test_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let tid = r
+            .get("test_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         if let Some(n) = per.get(tid.as_str()).map(|u| u.len()).filter(|n| *n >= 2) {
             r.insert("units", Value::Int(n as i64));
         }
@@ -2578,7 +4005,11 @@ pub(super) fn dedupe_rows(rows: Vec<Value>) -> Vec<Value> {
     let mut best: BTreeMap<String, Value> = BTreeMap::new();
     let score = |v: &Value| v.get("score").and_then(|x| x.as_f64()).unwrap_or(0.0);
     for r in rows {
-        let tid = r.get("test_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let tid = r
+            .get("test_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         match best.get(&tid) {
             Some(prev) if score(prev) >= score(&r) => {}
             _ => {

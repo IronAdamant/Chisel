@@ -28,7 +28,11 @@ impl Db {
         apply_wal(path, &mut bytes);
         let page_size = page_size_of(&bytes)?;
         let reserved = bytes[20] as usize;
-        Ok(Db { bytes, page_size, reserved })
+        Ok(Db {
+            bytes,
+            page_size,
+            reserved,
+        })
     }
 
     /// Root page and column names of `table`.
@@ -41,7 +45,11 @@ impl Db {
                 if root < 1 {
                     return Err(format!("{table} has no root page"));
                 }
-                let columns = row.get(4).and_then(Cell::as_text).map(column_names).unwrap_or_default();
+                let columns = row
+                    .get(4)
+                    .and_then(Cell::as_text)
+                    .map(column_names)
+                    .unwrap_or_default();
                 return Ok((root as usize, columns));
             }
         }
@@ -72,7 +80,9 @@ pub fn read_test_results(path: &Path) -> Result<Vec<LegacyResult>, String> {
     let at_i = idx("recorded_at", 3);
     let mut out = Vec::new();
     for row in db.rows(root)? {
-        let Some(test_id) = row.get(id_i).and_then(Cell::as_text) else { continue };
+        let Some(test_id) = row.get(id_i).and_then(Cell::as_text) else {
+            continue;
+        };
         if test_id.is_empty() {
             continue;
         }
@@ -91,7 +101,12 @@ pub fn read_test_results(path: &Path) -> Result<Vec<LegacyResult>, String> {
             recorded_at,
         });
     }
-    out.sort_by(|a, b| a.recorded_at.partial_cmp(&b.recorded_at).unwrap_or(std::cmp::Ordering::Equal).then(a.test_id.cmp(&b.test_id)));
+    out.sort_by(|a, b| {
+        a.recorded_at
+            .partial_cmp(&b.recorded_at)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.test_id.cmp(&b.test_id))
+    });
     Ok(out)
 }
 
@@ -136,7 +151,12 @@ impl Cell {
     }
 }
 
-fn table_rows(bytes: &[u8], page_size: usize, reserved: usize, root: usize) -> Result<Vec<Vec<Cell>>, String> {
+fn table_rows(
+    bytes: &[u8],
+    page_size: usize,
+    reserved: usize,
+    root: usize,
+) -> Result<Vec<Vec<Cell>>, String> {
     let mut rows = Vec::new();
     let mut stack = vec![root];
     let mut guard = 0;
@@ -155,7 +175,12 @@ fn table_rows(bytes: &[u8], page_size: usize, reserved: usize, root: usize) -> R
         let interior = kind == 0x05;
         let ptr_at = header_at + if interior { 12 } else { 8 };
         if interior {
-            let right = u32::from_be_bytes([page[header_at + 8], page[header_at + 9], page[header_at + 10], page[header_at + 11]]) as usize;
+            let right = u32::from_be_bytes([
+                page[header_at + 8],
+                page[header_at + 9],
+                page[header_at + 10],
+                page[header_at + 11],
+            ]) as usize;
             if right > 0 {
                 stack.push(right);
             }
@@ -200,7 +225,13 @@ fn interior_child(page: &[u8], off: usize) -> Option<usize> {
     Some(u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize)
 }
 
-fn leaf_payload(file: &[u8], page: &[u8], page_size: usize, reserved: usize, off: usize) -> Option<Vec<u8>> {
+fn leaf_payload(
+    file: &[u8],
+    page: &[u8],
+    page_size: usize,
+    reserved: usize,
+    off: usize,
+) -> Option<Vec<u8>> {
     let (payload_size, next) = read_varint(page, off)?;
     let (_rowid, next) = read_varint(page, next)?;
     let payload_size = payload_size as usize;
@@ -259,7 +290,9 @@ fn decode_record(payload: &[u8]) -> Vec<Cell> {
     let mut types = Vec::new();
     let mut i = header_start;
     while i < header_size {
-        let Some((serial, next)) = read_varint(payload, i) else { break };
+        let Some((serial, next)) = read_varint(payload, i) else {
+            break;
+        };
         types.push(serial);
         i = next;
     }
@@ -274,13 +307,21 @@ fn decode_record(payload: &[u8]) -> Vec<Cell> {
 }
 
 fn read_serial(payload: &[u8], at: usize, serial: u64) -> (Cell, usize) {
-    let take = |n: usize| -> Option<&[u8]> {
-        payload.get(at..at + n)
-    };
+    let take = |n: usize| -> Option<&[u8]> { payload.get(at..at + n) };
     match serial {
         0 => (Cell::Null, 0),
-        1 => (Cell::Int(take(1).map(|b| b[0] as i8 as i64).unwrap_or(0)), 1),
-        2 => (Cell::Int(take(2).map(|b| i16::from_be_bytes([b[0], b[1]]) as i64).unwrap_or(0)), 2),
+        1 => (
+            Cell::Int(take(1).map(|b| b[0] as i8 as i64).unwrap_or(0)),
+            1,
+        ),
+        2 => (
+            Cell::Int(
+                take(2)
+                    .map(|b| i16::from_be_bytes([b[0], b[1]]) as i64)
+                    .unwrap_or(0),
+            ),
+            2,
+        ),
         3 => {
             let b = take(3).unwrap_or(&[0, 0, 0]);
             let mut raw = [0u8; 4];
@@ -291,7 +332,14 @@ fn read_serial(payload: &[u8], at: usize, serial: u64) -> (Cell, usize) {
             }
             (Cell::Int(n as i64), 3)
         }
-        4 => (Cell::Int(take(4).map(|b| i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as i64).unwrap_or(0)), 4),
+        4 => (
+            Cell::Int(
+                take(4)
+                    .map(|b| i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as i64)
+                    .unwrap_or(0),
+            ),
+            4,
+        ),
         5 => {
             let b = take(6).unwrap_or(&[0; 6]);
             let mut raw = [0u8; 8];
@@ -304,8 +352,22 @@ fn read_serial(payload: &[u8], at: usize, serial: u64) -> (Cell, usize) {
             }
             (Cell::Int(n), 6)
         }
-        6 => (Cell::Int(take(8).map(|b| i64::from_be_bytes(b.try_into().unwrap_or([0; 8]))).unwrap_or(0)), 8),
-        7 => (Cell::Float(take(8).map(|b| f64::from_be_bytes(b.try_into().unwrap_or([0; 8]))).unwrap_or(0.0)), 8),
+        6 => (
+            Cell::Int(
+                take(8)
+                    .map(|b| i64::from_be_bytes(b.try_into().unwrap_or([0; 8])))
+                    .unwrap_or(0),
+            ),
+            8,
+        ),
+        7 => (
+            Cell::Float(
+                take(8)
+                    .map(|b| f64::from_be_bytes(b.try_into().unwrap_or([0; 8])))
+                    .unwrap_or(0.0),
+            ),
+            8,
+        ),
         8 => (Cell::Int(0), 0),
         9 => (Cell::Int(1), 0),
         n if n >= 12 && n % 2 == 0 => {
@@ -314,7 +376,10 @@ fn read_serial(payload: &[u8], at: usize, serial: u64) -> (Cell, usize) {
         }
         n if n >= 13 && n % 2 == 1 => {
             let len = ((n - 13) / 2) as usize;
-            let text = payload.get(at..at + len).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            let text = payload
+                .get(at..at + len)
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default();
             (Cell::Text(text), len)
         }
         _ => (Cell::Null, 0),
@@ -339,16 +404,28 @@ fn read_varint(data: &[u8], mut i: usize) -> Option<(u64, usize)> {
 }
 
 fn column_names(sql: &str) -> Vec<String> {
-    let Some(start) = sql.find('(') else { return Vec::new() };
+    let Some(start) = sql.find('(') else {
+        return Vec::new();
+    };
     let body = &sql[start + 1..];
-    let Some(end) = body.rfind(')') else { return Vec::new() };
+    let Some(end) = body.rfind(')') else {
+        return Vec::new();
+    };
     let mut names = Vec::new();
     for part in body[..end].split(',') {
         let part = part.trim();
-        if part.is_empty() || part.to_ascii_lowercase().starts_with("primary ") || part.to_ascii_lowercase().starts_with("unique ") || part.to_ascii_lowercase().starts_with("constraint ") {
+        if part.is_empty()
+            || part.to_ascii_lowercase().starts_with("primary ")
+            || part.to_ascii_lowercase().starts_with("unique ")
+            || part.to_ascii_lowercase().starts_with("constraint ")
+        {
             continue;
         }
-        let name = part.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '"' || c == '\'' || c == '`');
+        let name = part
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`');
         if !name.is_empty() {
             names.push(name.to_string());
         }
@@ -375,7 +452,11 @@ pub fn parse_recorded_at(text: &str) -> Option<f64> {
     let (time, offset) = if let Some(i) = rest.rfind('+') {
         (&rest[..i], Some(&rest[i..]))
     } else if let Some(i) = rest.rfind('-') {
-        if i > 0 { (&rest[..i], Some(&rest[i..])) } else { (rest, None) }
+        if i > 0 {
+            (&rest[..i], Some(&rest[i..]))
+        } else {
+            (rest, None)
+        }
     } else {
         (rest, None)
     };
@@ -433,7 +514,8 @@ fn apply_wal(db_path: &Path, bytes: &mut Vec<u8>) {
     let mut committed: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
     let mut off = 32;
     while off + frame <= wal.len() {
-        let page_no = u32::from_be_bytes([wal[off], wal[off + 1], wal[off + 2], wal[off + 3]]) as usize;
+        let page_no =
+            u32::from_be_bytes([wal[off], wal[off + 1], wal[off + 2], wal[off + 3]]) as usize;
         let db_size = u32::from_be_bytes([wal[off + 4], wal[off + 5], wal[off + 6], wal[off + 7]]);
         let s1 = u32::from_be_bytes([wal[off + 8], wal[off + 9], wal[off + 10], wal[off + 11]]);
         let s2 = u32::from_be_bytes([wal[off + 12], wal[off + 13], wal[off + 14], wal[off + 15]]);
@@ -472,23 +554,31 @@ mod tests {
 
     #[test]
     fn reads_the_legacy_fixture() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy/chisel.sqlite");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy/chisel.sqlite");
         let rows = read_test_results(&path).unwrap();
         assert_eq!(rows.len(), 3, "{rows:?}");
         assert_eq!(rows[0].test_id, "tests/test_calc.py::test_add");
         assert!(rows[0].passed);
         assert_eq!(rows[0].duration_ms, Some(12.0));
         assert!(rows[0].recorded_at > 1_700_000_000.0);
-        let sub = rows.iter().find(|r| r.test_id.ends_with("test_sub")).unwrap();
+        let sub = rows
+            .iter()
+            .find(|r| r.test_id.ends_with("test_sub"))
+            .unwrap();
         assert!(!sub.passed);
         assert!(sub.duration_ms.is_none());
     }
 
     #[test]
     fn counts_rows_of_a_named_table() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy/chisel.sqlite");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy/chisel.sqlite");
         assert_eq!(table_row_count(&path, "test_results"), Ok(3));
-        assert_eq!(table_row_count(&path, "test_units"), Err("test_units table not found".to_string()));
+        assert_eq!(
+            table_row_count(&path, "test_units"),
+            Err("test_units table not found".to_string())
+        );
     }
 
     #[test]

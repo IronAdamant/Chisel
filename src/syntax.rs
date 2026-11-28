@@ -47,8 +47,17 @@ fn walk(file_path: &str, node: &Node, units: &mut Vec<CodeUnit>) {
 }
 
 fn parse_python(source: &str) -> Node {
-    let lines: Vec<&str> = source.split('\n').map(|l| l.trim_end_matches('\r')).collect();
-    let mut module = Node { kind: "module", name: String::new(), line_start: 1, line_end: lines.len().max(1), children: Vec::new() };
+    let lines: Vec<&str> = source
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
+        .collect();
+    let mut module = Node {
+        kind: "module",
+        name: String::new(),
+        line_start: 1,
+        line_end: lines.len().max(1),
+        children: Vec::new(),
+    };
     let mut depth = 0i32;
     let mut quote: Quote = Quote::None;
     // (indent, is_class, bare class name). Functions are pushed so a nested def
@@ -84,7 +93,11 @@ fn parse_python(source: &str) -> Node {
                 };
                 let end = block_end(&lines, i, indent);
                 module.children.push(Node {
-                    kind: if is_async { "async_function" } else { "function" },
+                    kind: if is_async {
+                        "async_function"
+                    } else {
+                        "function"
+                    },
                     name: qname,
                     line_start: i + 1,
                     line_end: end,
@@ -101,8 +114,17 @@ fn parse_python(source: &str) -> Node {
 }
 
 fn parse_javascript(source: &str) -> Node {
-    let lines: Vec<&str> = source.split('\n').map(|l| l.trim_end_matches('\r')).collect();
-    let mut module = Node { kind: "module", name: String::new(), line_start: 1, line_end: lines.len().max(1), children: Vec::new() };
+    let lines: Vec<&str> = source
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
+        .collect();
+    let mut module = Node {
+        kind: "module",
+        name: String::new(),
+        line_start: 1,
+        line_end: lines.len().max(1),
+        children: Vec::new(),
+    };
     let mut depth = 0i32;
     let mut i = 0;
     while i < lines.len() {
@@ -110,11 +132,29 @@ fn parse_javascript(source: &str) -> Node {
         let trimmed = strip_js(line);
         if depth == 0 {
             if let Some(name) = js_name(&trimmed, "class ") {
-                module.children.push(Node { kind: "class", name, line_start: i + 1, line_end: js_end(&lines, i), children: Vec::new() });
+                module.children.push(Node {
+                    kind: "class",
+                    name,
+                    line_start: i + 1,
+                    line_end: js_end(&lines, i),
+                    children: Vec::new(),
+                });
             } else if let Some(name) = js_name(&trimmed, "async function ") {
-                module.children.push(Node { kind: "async_function", name, line_start: i + 1, line_end: js_end(&lines, i), children: Vec::new() });
+                module.children.push(Node {
+                    kind: "async_function",
+                    name,
+                    line_start: i + 1,
+                    line_end: js_end(&lines, i),
+                    children: Vec::new(),
+                });
             } else if let Some(name) = js_name(&trimmed, "function ") {
-                module.children.push(Node { kind: "function", name, line_start: i + 1, line_end: js_end(&lines, i), children: Vec::new() });
+                module.children.push(Node {
+                    kind: "function",
+                    name,
+                    line_start: i + 1,
+                    line_end: js_end(&lines, i),
+                    children: Vec::new(),
+                });
             }
         }
         depth += brace_delta(line);
@@ -128,8 +168,15 @@ fn parse_javascript(source: &str) -> Node {
 
 fn js_name(trimmed: &str, prefix: &str) -> Option<String> {
     let rest = trimmed.trim_start().strip_prefix(prefix)?;
-    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
-    if name.is_empty() { None } else { Some(name) }
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 fn js_end(lines: &[&str], start: usize) -> usize {
@@ -167,8 +214,13 @@ fn strip_js(line: &str) -> String {
     let mut in_str: Option<char> = None;
     while let Some(c) = chars.next() {
         if let Some(q) = in_str {
-            if c == '\\' { chars.next(); continue; }
-            if c == q { in_str = None; }
+            if c == '\\' {
+                chars.next();
+                continue;
+            }
+            if c == q {
+                in_str = None;
+            }
             continue;
         }
         if c == '/' && chars.peek() == Some(&'/') {
@@ -189,8 +241,15 @@ fn indent_of(line: &str) -> usize {
 
 fn class_name(trimmed: &str) -> Option<String> {
     let rest = trimmed.strip_prefix("class ")?;
-    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-    if name.is_empty() { None } else { Some(name) }
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 fn def_name(trimmed: &str) -> Option<(String, bool)> {
@@ -200,8 +259,15 @@ fn def_name(trimmed: &str) -> Option<(String, bool)> {
         let r = trimmed.strip_prefix("def ")?;
         (r, false)
     };
-    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-    if name.is_empty() { None } else { Some((name, is_async)) }
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some((name, is_async))
+    }
 }
 
 fn block_end(lines: &[&str], start: usize, ind: usize) -> usize {
@@ -234,12 +300,22 @@ fn bracket_delta(line: &str) -> i32 {
     let mut in_str: Option<char> = None;
     while let Some(c) = chars.next() {
         if let Some(q) = in_str {
-            if c == '\\' { chars.next(); continue; }
-            if c == q { in_str = None; }
+            if c == '\\' {
+                chars.next();
+                continue;
+            }
+            if c == q {
+                in_str = None;
+            }
             continue;
         }
-        if c == '#' { break; }
-        if c == '"' || c == '\'' { in_str = Some(c); continue; }
+        if c == '#' {
+            break;
+        }
+        if c == '"' || c == '\'' {
+            in_str = Some(c);
+            continue;
+        }
         match c {
             '(' | '[' | '{' => d += 1,
             ')' | ']' | '}' => d -= 1,
@@ -277,7 +353,9 @@ fn scan_py_line(line: &str, depth_in: i32, mut quote: Quote) -> (String, i32, Qu
         if let Quote::Single(q) = quote {
             if c == '\\' {
                 i += 1;
-                if i < bytes.len() { i += 1; }
+                if i < bytes.len() {
+                    i += 1;
+                }
                 continue;
             }
             if c == q {

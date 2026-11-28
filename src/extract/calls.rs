@@ -30,7 +30,11 @@ pub fn code_only(text: &str) -> String {
     while i < bytes.len() {
         if let Some(next) = skip_non_code(text, i) {
             let next = next.min(bytes.len());
-            out.extend(bytes[i..next].iter().map(|b| if *b == b'\n' { b'\n' } else { b' ' }));
+            out.extend(
+                bytes[i..next]
+                    .iter()
+                    .map(|b| if *b == b'\n' { b'\n' } else { b' ' }),
+            );
             i = next;
             continue;
         }
@@ -44,7 +48,9 @@ pub fn code_only(text: &str) -> String {
 fn receiver(text: &str, dot: usize) -> String {
     let bytes = text.as_bytes();
     let end = skip_ws_back(bytes, dot);
-    let Some(start) = ident_before(bytes, end) else { return "?".into() };
+    let Some(start) = ident_before(bytes, end) else {
+        return "?".into();
+    };
     let word = &text[start..end];
     let before = skip_ws_back(bytes, start);
     if before >= 1 && bytes[before - 1] == b'.' {
@@ -64,7 +70,9 @@ fn receiver(text: &str, dot: usize) -> String {
     word.to_string()
 }
 
-const NOT_CALLS: [&str; 12] = ["if", "while", "for", "match", "return", "fn", "loop", "in", "as", "move", "unsafe", "where"];
+const NOT_CALLS: [&str; 12] = [
+    "if", "while", "for", "match", "return", "fn", "loop", "in", "as", "move", "unsafe", "where",
+];
 
 fn ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
@@ -95,7 +103,12 @@ fn skip_non_code(text: &str, i: usize) -> Option<usize> {
         return Some(text[i..].find('\n').map(|n| i + n).unwrap_or(bytes.len()));
     }
     if rest.starts_with(b"/*") {
-        return Some(text[i + 2..].find("*/").map(|n| i + 2 + n + 2).unwrap_or(bytes.len()));
+        return Some(
+            text[i + 2..]
+                .find("*/")
+                .map(|n| i + 2 + n + 2)
+                .unwrap_or(bytes.len()),
+        );
     }
     // r"..", r#".."#, br#".."#
     if at_word_start && (rest.starts_with(b"r") || rest.starts_with(b"br")) {
@@ -104,7 +117,12 @@ fn skip_non_code(text: &str, i: usize) -> Option<usize> {
         if bytes.get(start + hashes) == Some(&b'"') {
             let close = format!("\"{}", "#".repeat(hashes));
             let body = start + hashes + 1;
-            return Some(text[body..].find(&close).map(|n| body + n + close.len()).unwrap_or(bytes.len()));
+            return Some(
+                text[body..]
+                    .find(&close)
+                    .map(|n| body + n + close.len())
+                    .unwrap_or(bytes.len()),
+            );
         }
         return None;
     }
@@ -119,7 +137,12 @@ fn skip_non_code(text: &str, i: usize) -> Option<usize> {
         Some(b'\'') => {
             // A char literal ('x', '\n', '\u{..}', 'é'); otherwise a lifetime or label.
             if rest.get(1) == Some(&b'\\') {
-                return Some(text.get(i + 3..).and_then(|t| t.find('\'')).map(|n| i + 3 + n + 1).unwrap_or(bytes.len()));
+                return Some(
+                    text.get(i + 3..)
+                        .and_then(|t| t.find('\''))
+                        .map(|n| i + 3 + n + 1)
+                        .unwrap_or(bytes.len()),
+                );
             }
             let c = text[i + 1..].chars().next()?;
             let after = i + 1 + c.len_utf8();
@@ -144,7 +167,12 @@ pub fn local_bindings(text: &str) -> BTreeSet<String> {
                 continue;
             }
             let name = w.trim_start_matches(':');
-            if name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_') && !matches!(name, "mut" | "ref" | "_" | "self" | "impl" | "dyn" | "move") {
+            if name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+                && !matches!(name, "mut" | "ref" | "_" | "self" | "impl" | "dyn" | "move")
+            {
                 out.insert(name.to_string());
             }
         }
@@ -152,7 +180,10 @@ pub fn local_bindings(text: &str) -> BTreeSet<String> {
     let mut i = 0;
     while i < bytes.len() {
         let word_start = i == 0 || !ident_char(bytes[i - 1]);
-        if word_start && code[i..].starts_with("let") && bytes.get(i + 3).is_some_and(|b| !ident_char(*b)) {
+        if word_start
+            && code[i..].starts_with("let")
+            && bytes.get(i + 3).is_some_and(|b| !ident_char(*b))
+        {
             // `let PATTERN [: T] = ..;` / `if let PATTERN = ..`
             let rest = &code[i + 3..];
             let end = rest.find(['=', ';']).unwrap_or(rest.len());
@@ -182,19 +213,27 @@ pub fn local_bindings(text: &str) -> BTreeSet<String> {
             i += 3;
             continue;
         }
-        if word_start && code[i..].starts_with("fn") && bytes.get(i + 2).is_some_and(|b| !ident_char(*b)) {
+        if word_start
+            && code[i..].starts_with("fn")
+            && bytes.get(i + 2).is_some_and(|b| !ident_char(*b))
+        {
             // `fn name<..>(params)`: the parameter names, each written `name: Type`.
             let mut angle = 0i32;
-            let open = bytes.iter().enumerate().skip(i + 2).find_map(|(k, b)| {
-                match b {
-                    b'<' => angle += 1,
-                    b'>' => angle -= 1,
-                    b'(' if angle <= 0 => return Some(Some(k)),
-                    b'{' | b';' => return Some(None),
-                    _ => {}
-                }
-                None
-            }).flatten();
+            let open = bytes
+                .iter()
+                .enumerate()
+                .skip(i + 2)
+                .find_map(|(k, b)| {
+                    match b {
+                        b'<' => angle += 1,
+                        b'>' => angle -= 1,
+                        b'(' if angle <= 0 => return Some(Some(k)),
+                        b'{' | b';' => return Some(None),
+                        _ => {}
+                    }
+                    None
+                })
+                .flatten();
             if let Some(open) = open {
                 let mut depth = 0i32;
                 let mut close = open;
@@ -221,7 +260,9 @@ pub fn local_bindings(text: &str) -> BTreeSet<String> {
                         _ => {}
                     }
                     if c == ',' && d <= 0 {
-                        if let Some((p, _)) = part.split_once(':').filter(|(_, t)| !t.starts_with(':')) {
+                        if let Some((p, _)) =
+                            part.split_once(':').filter(|(_, t)| !t.starts_with(':'))
+                        {
                             add_idents(p, &mut out);
                         }
                         part.clear();
@@ -236,7 +277,10 @@ pub fn local_bindings(text: &str) -> BTreeSet<String> {
         if bytes[i] == b'|' && bytes.get(i + 1) != Some(&b'|') && (i == 0 || bytes[i - 1] != b'|') {
             // A closure's `|params|`, only where an expression starts (not `a | b`).
             let before = skip_ws_back(bytes, i);
-            let opens = before == 0 || matches!(bytes[before - 1], b'=' | b'(' | b',' | b'{' | b';' | b'[') || ident_before(bytes, before).is_some_and(|w| matches!(&code[w..before], "move" | "return"));
+            let opens = before == 0
+                || matches!(bytes[before - 1], b'=' | b'(' | b',' | b'{' | b';' | b'[')
+                || ident_before(bytes, before)
+                    .is_some_and(|w| matches!(&code[w..before], "move" | "return"));
             if opens {
                 if let Some(close) = code[i + 1..].find('|').map(|p| i + 1 + p) {
                     let params = &code[i + 1..close];
@@ -280,7 +324,9 @@ pub fn call_sites(text: &str) -> HashMap<String, CallSite> {
             i = next;
             continue;
         }
-        if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') || (i > 0 && ident_char(bytes[i - 1])) {
+        if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_')
+            || (i > 0 && ident_char(bytes[i - 1]))
+        {
             i += 1;
             continue;
         }
@@ -322,9 +368,15 @@ pub fn call_sites(text: &str) -> HashMap<String, CallSite> {
             }
         }
         let site = out.entry(name.to_string()).or_default();
-        if before >= 1 && bytes[before - 1] == b'.' || before >= 2 && &bytes[before - 2..before] == b"->" {
+        if before >= 1 && bytes[before - 1] == b'.'
+            || before >= 2 && &bytes[before - 2..before] == b"->"
+        {
             site.method = true;
-            site.recvs.insert(if bytes[before - 1] == b'.' { receiver(text, before - 1) } else { "?".to_string() });
+            site.recvs.insert(if bytes[before - 1] == b'.' {
+                receiver(text, before - 1)
+            } else {
+                "?".to_string()
+            });
         } else if before >= 2 && &bytes[before - 2..before] == b"::" {
             let mut k = skip_ws_back(bytes, before - 2);
             if k > 0 && bytes[k - 1] == b'>' {
@@ -367,15 +419,28 @@ pub fn use_paths(text: &str) -> HashMap<String, Vec<Vec<String>>> {
     };
     for line in text.lines() {
         let t = line.trim();
-        let Some(rest) = t.strip_prefix("use ").or_else(|| t.strip_prefix("pub use ")) else { continue };
+        let Some(rest) = t
+            .strip_prefix("use ")
+            .or_else(|| t.strip_prefix("pub use "))
+        else {
+            continue;
+        };
         let rest = rest.trim_end_matches(';').trim();
         let (prefix, group) = match rest.find('{') {
             Some(p) => (&rest[..p], Some(rest[p + 1..].trim_end_matches('}'))),
             None => (rest, None),
         };
-        let mut base: Vec<String> = prefix.split("::").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let mut base: Vec<String> = prefix
+            .split("::")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         let items: Vec<String> = match group {
-            Some(g) => g.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+            Some(g) => g
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
             None => vec![base.pop().unwrap_or_default()],
         };
         for item in items {
@@ -384,7 +449,11 @@ pub fn use_paths(text: &str) -> HashMap<String, Vec<Vec<String>>> {
                 None => (item.clone(), None),
             };
             let mut segs = base.clone();
-            let mut parts: Vec<String> = path_part.split("::").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let mut parts: Vec<String> = path_part
+                .split("::")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
             let leaf = parts.pop().unwrap_or_default();
             segs.extend(parts);
             let name = alias.unwrap_or_else(|| leaf.clone());
@@ -411,10 +480,21 @@ mod tests {
     fn qualifiers_methods_and_free_calls() {
         let text = "fn helper() {}\nlet v = Vec::new();\nlet b = Box3::new(1);\nlet r = geom::yaw_toward(a, b);\nv.len();\np->step();\nlet m = HashMap::<u8, u8>::with_capacity(4);\nfree_fn(1);\nif (x) {}\nSelf::make();";
         let sites = call_sites(text);
-        assert_eq!(sites["new"].quals, ["Box3".to_string(), "Vec".to_string()].into_iter().collect());
-        assert_eq!(sites["yaw_toward"].quals.iter().collect::<Vec<_>>(), vec!["geom"]);
+        assert_eq!(
+            sites["new"].quals,
+            ["Box3".to_string(), "Vec".to_string()]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(
+            sites["yaw_toward"].quals.iter().collect::<Vec<_>>(),
+            vec!["geom"]
+        );
         assert!(sites["len"].method && !sites["len"].free && sites["step"].method);
-        assert_eq!(sites["with_capacity"].quals.iter().collect::<Vec<_>>(), vec!["HashMap"]);
+        assert_eq!(
+            sites["with_capacity"].quals.iter().collect::<Vec<_>>(),
+            vec!["HashMap"]
+        );
         assert!(sites["free_fn"].free && sites["make"].quals.contains("Self"));
         assert!(!sites.contains_key("helper") && !sites.contains_key("if"));
         assert_eq!(sites["len"].recvs.iter().collect::<Vec<_>>(), vec!["v"]);
@@ -448,16 +528,24 @@ fn f<'a>(v: &'a str) { real(v); }
 let e = "esc \" up(4)";"##;
         let sites = call_sites(text);
         for name in ["front", "back", "left", "right", "up"] {
-            assert!(!sites.contains_key(name), "{name} is in a literal or comment: {sites:?}");
+            assert!(
+                !sites.contains_key(name),
+                "{name} is in a literal or comment: {sites:?}"
+            );
         }
-        assert!(sites["real"].free, "code after a lifetime is still read: {sites:?}");
+        assert!(
+            sites["real"].free,
+            "code after a lifetime is still read: {sites:?}"
+        );
     }
 
     #[test]
     fn names_bound_in_the_text_are_not_free_calls() {
         let text = "fn helper<F: Fn(u8)>(write: F, (a, b): (u8, u8)) { write(1); }\n#[test]\nfn t() {\n    let err = |m: &str| m.len();\n    let mut page = move || 3;\n    let Some(found) = lookup() else { return };\n    let Point { x: px, .. } = p;\n    err(\"x\");\n    page();\n    found(1);\n    px(2);\n    real(1);\n    crate::io::write(2);\n    let total = a | b;\n    total(3);\n}";
         let bound = local_bindings(text);
-        for n in ["write", "a", "b", "err", "m", "page", "found", "px", "total"] {
+        for n in [
+            "write", "a", "b", "err", "m", "page", "found", "px", "total",
+        ] {
             assert!(bound.contains(n), "{n} is bound: {bound:?}");
         }
         for n in ["real", "lookup", "Point", "x", "Some", "helper", "t"] {
@@ -468,17 +556,33 @@ let e = "esc \" up(4)";"##;
             assert!(!sites.contains_key(n), "{n}(..) calls a local: {sites:?}");
         }
         assert!(sites["real"].free && sites["lookup"].free);
-        assert!(!sites["write"].free && sites["write"].quals.contains("io"), "a qualified call of a bound name stays");
+        assert!(
+            !sites["write"].free && sites["write"].quals.contains("io"),
+            "a qualified call of a bound name stays"
+        );
     }
 
     #[test]
     fn use_lines() {
         let text = "use kit_locus::geom::yaw_toward;\nuse crate::solve::{solve, Plan as P};\nuse super::*;\nuse a::b::{self, c::d};";
         let u = use_paths(text);
-        assert_eq!(u["yaw_toward"], vec![vec!["kit_locus".to_string(), "geom".into(), "yaw_toward".into()]]);
-        assert_eq!(u["P"], vec![vec!["crate".to_string(), "solve".into(), "Plan".into()]]);
+        assert_eq!(
+            u["yaw_toward"],
+            vec![vec![
+                "kit_locus".to_string(),
+                "geom".into(),
+                "yaw_toward".into()
+            ]]
+        );
+        assert_eq!(
+            u["P"],
+            vec![vec!["crate".to_string(), "solve".into(), "Plan".into()]]
+        );
         assert_eq!(u["*"], vec![vec!["super".to_string()]]);
         assert_eq!(u["b"], vec![vec!["a".to_string(), "b".into()]]);
-        assert_eq!(u["d"], vec![vec!["a".to_string(), "b".into(), "c".into(), "d".into()]]);
+        assert_eq!(
+            u["d"],
+            vec![vec!["a".to_string(), "b".into(), "c".into(), "d".into()]]
+        );
     }
 }

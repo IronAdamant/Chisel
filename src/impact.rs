@@ -83,7 +83,10 @@ pub fn parse_iso_unix(date: &str) -> Option<f64> {
     let mut rest = &date[19..];
     let mut frac = 0.0;
     if let Some(stripped) = rest.strip_prefix('.') {
-        let digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let digits: String = stripped
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
         if !digits.is_empty() {
             frac = format!("0.{digits}").parse().unwrap_or(0.0);
             rest = &stripped[digits.len()..];
@@ -95,7 +98,11 @@ pub fn parse_iso_unix(date: &str) -> Option<f64> {
     } else if rest.starts_with('+') || rest.starts_with('-') {
         let sign = if rest.starts_with('-') { -1 } else { 1 };
         let hh: i32 = rest.get(1..3)?.parse().ok()?;
-        let mm: i32 = if rest.len() >= 6 { rest[4..6].parse().ok()? } else { 0 };
+        let mm: i32 = if rest.len() >= 6 {
+            rest[4..6].parse().ok()?
+        } else {
+            0
+        };
         offset = sign * (hh * 3600 + mm * 60);
     }
     Some(unix_utc(year, month, day, hour, min, sec) + frac - offset as f64)
@@ -143,15 +150,19 @@ pub fn author_concentration(line_counts: &BTreeMap<String, i64>) -> f64 {
     if total <= 0 || line_counts.is_empty() {
         return 1.0;
     }
-    let hhi: f64 = line_counts.values().map(|c| {
-        let f = *c as f64 / total as f64;
-        f * f
-    }).sum();
+    let hhi: f64 = line_counts
+        .values()
+        .map(|c| {
+            let f = *c as f64 / total as f64;
+            f * f
+        })
+        .sum();
     py_round(hhi, 4)
 }
 
 pub fn apply_proximity(coverage_gap: f64, min_hops: i64) -> f64 {
-    let factor = 1.0 - PROXIMITY_ALPHA * (PROXIMITY_CAP_HOPS - min_hops as f64).max(0.0) / PROXIMITY_CAP_HOPS;
+    let factor = 1.0
+        - PROXIMITY_ALPHA * (PROXIMITY_CAP_HOPS - min_hops as f64).max(0.0) / PROXIMITY_CAP_HOPS;
     coverage_gap * factor.max(0.0)
 }
 
@@ -221,42 +232,85 @@ pub fn score_file(inp: &RiskInputs) -> Value {
         hidden_risk_factor: hidden,
         new_file_boost: new_boost,
     });
-    let partners = Value::Array(inp.coupling_partners.iter().take(3).map(|(f, n)| {
-        Value::object(vec![
-            ("file".into(), Value::String(f.clone())),
-            ("co_commits".into(), Value::Int(*n)),
-        ])
-    }).collect());
-    let imports = Value::Array(inp.import_neighbors.iter().take(3).map(|f| {
-        Value::object(vec![("file".into(), Value::String(f.clone()))])
-    }).collect());
+    let partners = Value::Array(
+        inp.coupling_partners
+            .iter()
+            .take(3)
+            .map(|(f, n)| {
+                Value::object(vec![
+                    ("file".into(), Value::String(f.clone())),
+                    ("co_commits".into(), Value::Int(*n)),
+                ])
+            })
+            .collect(),
+    );
+    let imports = Value::Array(
+        inp.import_neighbors
+            .iter()
+            .take(3)
+            .map(|f| Value::object(vec![("file".into(), Value::String(f.clone()))]))
+            .collect(),
+    );
     Value::object(vec![
         ("file_path".into(), Value::String(inp.file_path.clone())),
         ("unit_name".into(), Value::Null),
         ("risk_score".into(), Value::Float(py_round(risk, 4))),
-        ("shadow_edge_count".into(), Value::Int(inp.total_edges - inp.call_edges)),
+        (
+            "shadow_edge_count".into(),
+            Value::Int(inp.total_edges - inp.call_edges),
+        ),
         ("dynamic_edge_count".into(), Value::Int(inp.dynamic_edges)),
-        ("unknown_require_count".into(), Value::Int(inp.eval_patterns)),
-        ("hidden_risk_factor".into(), Value::Float(py_round(hidden, 4))),
-        ("new_file_boost".into(), Value::Float(py_round(new_boost, 4))),
+        (
+            "unknown_require_count".into(),
+            Value::Int(inp.eval_patterns),
+        ),
+        (
+            "hidden_risk_factor".into(),
+            Value::Float(py_round(hidden, 4)),
+        ),
+        (
+            "new_file_boost".into(),
+            Value::Float(py_round(new_boost, 4)),
+        ),
         ("coupling_partners".into(), partners),
         ("import_partners".into(), imports),
-        ("breakdown".into(), Value::object(vec![
-            ("churn".into(), Value::Float(py_round(churn_norm, 4))),
-            ("coupling".into(), Value::Float(py_round(coupling, 4))),
-            ("import_coupling".into(), Value::Float(py_round(import_c, 4))),
-            ("cochange_coupling".into(), Value::Float(py_round(cochange, 4))),
-            ("cochange_global".into(), Value::Float(py_round(co_g, 4))),
-            ("cochange_branch".into(), Value::Float(py_round(co_b, 4))),
-            ("coverage_gap".into(), Value::Float(py_round(gap, 4))),
-            ("coverage_fraction".into(), Value::Float(py_round(coverage, 4))),
-            ("coverage_depth".into(), depth_num(depth)),
-            ("edge_type_quality".into(), Value::Float(quality)),
-            ("author_concentration".into(), Value::Float(py_round(inp.author_conc, 4))),
-            ("test_instability".into(), Value::Float(py_round(inp.instability, 4))),
-            ("hidden_risk".into(), Value::Float(py_round(hidden, 4))),
-            ("new_file_boost".into(), Value::Float(py_round(new_boost, 4))),
-        ])),
+        (
+            "breakdown".into(),
+            Value::object(vec![
+                ("churn".into(), Value::Float(py_round(churn_norm, 4))),
+                ("coupling".into(), Value::Float(py_round(coupling, 4))),
+                (
+                    "import_coupling".into(),
+                    Value::Float(py_round(import_c, 4)),
+                ),
+                (
+                    "cochange_coupling".into(),
+                    Value::Float(py_round(cochange, 4)),
+                ),
+                ("cochange_global".into(), Value::Float(py_round(co_g, 4))),
+                ("cochange_branch".into(), Value::Float(py_round(co_b, 4))),
+                ("coverage_gap".into(), Value::Float(py_round(gap, 4))),
+                (
+                    "coverage_fraction".into(),
+                    Value::Float(py_round(coverage, 4)),
+                ),
+                ("coverage_depth".into(), depth_num(depth)),
+                ("edge_type_quality".into(), Value::Float(quality)),
+                (
+                    "author_concentration".into(),
+                    Value::Float(py_round(inp.author_conc, 4)),
+                ),
+                (
+                    "test_instability".into(),
+                    Value::Float(py_round(inp.instability, 4)),
+                ),
+                ("hidden_risk".into(), Value::Float(py_round(hidden, 4))),
+                (
+                    "new_file_boost".into(),
+                    Value::Float(py_round(new_boost, 4)),
+                ),
+            ]),
+        ),
     ])
 }
 
@@ -281,7 +335,10 @@ pub fn compact_risk_row(row: &Value) -> Value {
                     .iter()
                     .filter_map(|(k, v)| {
                         let v = compact(v);
-                        let keep = k == "file_path" || k == "risk_score" || k == "flakiness_trend" || !empty(&v);
+                        let keep = k == "file_path"
+                            || k == "risk_score"
+                            || k == "flakiness_trend"
+                            || !empty(&v);
                         keep.then(|| (k.clone(), v))
                     })
                     .collect(),
@@ -297,10 +354,21 @@ fn depth_num(depth: f64) -> Value {
 }
 
 fn breakdown_f(entry: &Value, comp: &str) -> f64 {
-    entry.get("breakdown").and_then(|b| b.get(comp)).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    entry
+        .get("breakdown")
+        .and_then(|b| b.get(comp))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
 }
 
-pub fn build_risk_meta(files: &[Value], commits: i64, test_edges: i64, test_results: i64, import_edges: i64, co_changes: i64) -> Value {
+pub fn build_risk_meta(
+    files: &[Value],
+    commits: i64,
+    test_edges: i64,
+    test_results: i64,
+    import_edges: i64,
+    co_changes: i64,
+) -> Value {
     if files.is_empty() {
         return Value::object(vec![("total_files".into(), Value::Int(0))]);
     }
@@ -313,7 +381,15 @@ pub fn build_risk_meta(files: &[Value], commits: i64, test_edges: i64, test_resu
         }
         if vals.len() <= 1 {
             let val = files.first().map(|f| breakdown_f(f, comp)).unwrap_or(0.0);
-            let reason = diagnose(comp, val, import_edges, co_changes, commits, test_edges, test_results);
+            let reason = diagnose(
+                comp,
+                val,
+                import_edges,
+                co_changes,
+                commits,
+                test_edges,
+                test_results,
+            );
             uniform.push((comp, val, reason));
         } else {
             effective.push(comp);
@@ -321,26 +397,63 @@ pub fn build_risk_meta(files: &[Value], commits: i64, test_edges: i64, test_resu
     }
     let mut meta = vec![
         ("total_files".into(), Value::Int(files.len() as i64)),
-        ("coupling_threshold".into(), if commits > 0 { Value::Int(coupling_threshold(commits)) } else { Value::Null }),
+        (
+            "coupling_threshold".into(),
+            if commits > 0 {
+                Value::Int(coupling_threshold(commits))
+            } else {
+                Value::Null
+            },
+        ),
         ("total_test_edges".into(), Value::Int(test_edges)),
         ("total_test_results".into(), Value::Int(test_results)),
-        ("effective_components".into(), Value::Array(effective.into_iter().map(|s| Value::String(s.into())).collect())),
-        ("uniform_components".into(), Value::object(uniform.into_iter().map(|(c, v, r)| {
-            (c.into(), Value::object(vec![
-                ("value".into(), Value::Float(v)),
-                ("reason".into(), Value::String(r)),
-            ]))
-        }).collect())),
+        (
+            "effective_components".into(),
+            Value::Array(
+                effective
+                    .into_iter()
+                    .map(|s| Value::String(s.into()))
+                    .collect(),
+            ),
+        ),
+        (
+            "uniform_components".into(),
+            Value::object(
+                uniform
+                    .into_iter()
+                    .map(|(c, v, r)| {
+                        (
+                            c.into(),
+                            Value::object(vec![
+                                ("value".into(), Value::Float(v)),
+                                ("reason".into(), Value::String(r)),
+                            ]),
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
     ];
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     for f in files {
-        let s = format!("{:.4}", f.get("risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0));
+        let s = format!(
+            "{:.4}",
+            f.get("risk_score").and_then(|v| v.as_f64()).unwrap_or(0.0)
+        );
         *counts.entry(s).or_default() += 1;
     }
     let groups: Vec<_> = counts.into_iter().filter(|(_, c)| *c >= 3).collect();
     if !groups.is_empty() {
         let max_group = groups.iter().map(|(_, c)| *c).max().unwrap_or(0);
-        meta.push(("uniform_risk_groups".into(), Value::object(groups.into_iter().map(|(k, c)| (SharedStr::from(k), Value::Int(c))).collect())));
+        meta.push((
+            "uniform_risk_groups".into(),
+            Value::object(
+                groups
+                    .into_iter()
+                    .map(|(k, c)| (SharedStr::from(k), Value::Int(c)))
+                    .collect(),
+            ),
+        ));
         meta.push(("max_identical_risk_files".into(), Value::Int(max_group)));
         if max_group >= 5 {
             meta.push(("warnings".into(), Value::Array(vec![Value::String(format!(
@@ -351,7 +464,15 @@ pub fn build_risk_meta(files: &[Value], commits: i64, test_edges: i64, test_resu
     Value::object(meta)
 }
 
-fn diagnose(comp: &str, value: f64, import_edges: i64, co_changes: i64, commits: i64, test_edges: i64, test_results: i64) -> String {
+fn diagnose(
+    comp: &str,
+    value: f64,
+    import_edges: i64,
+    co_changes: i64,
+    commits: i64,
+    test_edges: i64,
+    test_results: i64,
+) -> String {
     let thr = coupling_threshold(commits);
     match comp {
         "coupling" => {
@@ -418,7 +539,10 @@ pub fn apply_reweighting(files: &mut [Value]) -> Value {
     if files.len() <= 1 {
         return Value::object(vec![
             ("reweighted".into(), Value::Bool(false)),
-            ("reweighting_skipped_reason".into(), Value::String("insufficient_files".into())),
+            (
+                "reweighting_skipped_reason".into(),
+                Value::String("insufficient_files".into()),
+            ),
         ]);
     }
     let mut uniform: Vec<(&str, f64)> = Vec::new();
@@ -436,11 +560,18 @@ pub fn apply_reweighting(files: &mut [Value]) -> Value {
     if uniform.len() < 2 && !zero_uniform {
         return Value::object(vec![("reweighted".into(), Value::Bool(false))]);
     }
-    let effective: Vec<&str> = COMPONENTS.iter().copied().filter(|c| !uniform.iter().any(|(u, _)| u == c)).collect();
+    let effective: Vec<&str> = COMPONENTS
+        .iter()
+        .copied()
+        .filter(|c| !uniform.iter().any(|(u, _)| u == c))
+        .collect();
     if effective.is_empty() {
         return Value::object(vec![
             ("reweighted".into(), Value::Bool(false)),
-            ("reweighting_skipped_reason".into(), Value::String("all_components_uniform".into())),
+            (
+                "reweighting_skipped_reason".into(),
+                Value::String("all_components_uniform".into()),
+            ),
         ]);
     }
     let dead: f64 = uniform.iter().map(|(c, _)| weight(c)).sum();
@@ -450,18 +581,31 @@ pub fn apply_reweighting(files: &mut [Value]) -> Value {
         new_w.insert(*c, weight(c) + dead * (weight(c) / sum_eff));
     }
     for entry in files.iter_mut() {
-        let risk: f64 = effective.iter().map(|c| new_w[c] * breakdown_f(entry, c)).sum();
+        let risk: f64 = effective
+            .iter()
+            .map(|c| new_w[c] * breakdown_f(entry, c))
+            .sum();
         entry.insert("risk_score", Value::Float(py_round(risk, 4)));
     }
     Value::object(vec![
         ("reweighted".into(), Value::Bool(true)),
-        ("effective_weights".into(), Value::object(effective.into_iter().map(|c| {
-            (c.into(), Value::Float(py_round(new_w[c], 4)))
-        }).collect())),
+        (
+            "effective_weights".into(),
+            Value::object(
+                effective
+                    .into_iter()
+                    .map(|c| (c.into(), Value::Float(py_round(new_w[c], 4))))
+                    .collect(),
+            ),
+        ),
     ])
 }
 
-pub fn hops_to_tested(files: &BTreeSet<String>, tested: &BTreeSet<String>, neighbors: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<String, i64> {
+pub fn hops_to_tested(
+    files: &BTreeSet<String>,
+    tested: &BTreeSet<String>,
+    neighbors: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<String, i64> {
     let mut dist = BTreeMap::new();
     let mut q: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     for t in tested {
@@ -504,7 +648,9 @@ impl Tarjan<'_> {
         if let Some(nei) = self.outgoing.get(&self.files[v]) {
             let names: Vec<String> = nei.iter().cloned().collect();
             for wname in names {
-                let Some(&w) = self.index_of.get(wname.as_str()) else { continue };
+                let Some(&w) = self.index_of.get(wname.as_str()) else {
+                    continue;
+                };
                 if self.index[w].is_none() {
                     self.strong(w);
                     self.low[v] = self.low[v].min(self.low[w]);
@@ -529,8 +675,15 @@ impl Tarjan<'_> {
 
 /// Tarjan strongly connected components on a directed import graph.
 /// Returns the three largest cycles, files sorted inside each cycle.
-pub fn import_cycles(files: &[String], outgoing: &BTreeMap<String, BTreeSet<String>>) -> Vec<Value> {
-    let index_of: BTreeMap<&str, usize> = files.iter().enumerate().map(|(i, f)| (f.as_str(), i)).collect();
+pub fn import_cycles(
+    files: &[String],
+    outgoing: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<Value> {
+    let index_of: BTreeMap<&str, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.as_str(), i))
+        .collect();
     let n = files.len();
     let mut state = Tarjan {
         files,
@@ -549,15 +702,22 @@ pub fn import_cycles(files: &[String], outgoing: &BTreeMap<String, BTreeSet<Stri
         }
     }
     let sccs = state.sccs;
-    let mut cycles: Vec<Value> = sccs.into_iter().filter(|c| c.len() > 1).map(|comp| {
-        let mut names: Vec<String> = comp.into_iter().map(|i| files[i].clone()).collect();
-        names.sort();
-        let len = names.len() as i64;
-        Value::object(vec![
-            ("files".into(), Value::Array(names.into_iter().map(Value::String).collect())),
-            ("length".into(), Value::Int(len)),
-        ])
-    }).collect();
+    let mut cycles: Vec<Value> = sccs
+        .into_iter()
+        .filter(|c| c.len() > 1)
+        .map(|comp| {
+            let mut names: Vec<String> = comp.into_iter().map(|i| files[i].clone()).collect();
+            names.sort();
+            let len = names.len() as i64;
+            Value::object(vec![
+                (
+                    "files".into(),
+                    Value::Array(names.into_iter().map(Value::String).collect()),
+                ),
+                ("length".into(), Value::Int(len)),
+            ])
+        })
+        .collect();
     cycles.sort_by(|a, b| {
         let la = a.get("length").and_then(|v| v.as_i64()).unwrap_or(0);
         let lb = b.get("length").and_then(|v| v.as_i64()).unwrap_or(0);

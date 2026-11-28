@@ -105,7 +105,11 @@ impl Store {
                 return Ok(());
             }
             self.doc = read_snapshot(&path)?;
-            self.loaded_generation = self.doc.get("generation").and_then(|v| v.as_i64()).unwrap_or(0);
+            self.loaded_generation = self
+                .doc
+                .get("generation")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
             self.snapshot_stamp = file_stamp(&path);
         }
         self.reindex();
@@ -126,15 +130,22 @@ impl Store {
             return Err(StoreError("stale generation".into()));
         }
         {
-            let _guard = self.lock.exclusive().map_err(|e| StoreError(e.to_string()))?;
+            let _guard = self
+                .lock
+                .exclusive()
+                .map_err(|e| StoreError(e.to_string()))?;
             // The file this process loaded is still the one on disk (same mtime and size):
             // its generation is ours, with no need to parse it again.
             let path = self.snapshot_path();
-            let disk_gen = if self.snapshot_stamp.is_some() && file_stamp(&path) == self.snapshot_stamp {
-                self.loaded_generation
-            } else {
-                read_snapshot(&path)?.get("generation").and_then(|v| v.as_i64()).unwrap_or(0)
-            };
+            let disk_gen =
+                if self.snapshot_stamp.is_some() && file_stamp(&path) == self.snapshot_stamp {
+                    self.loaded_generation
+                } else {
+                    read_snapshot(&path)?
+                        .get("generation")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0)
+                };
             if disk_gen != self.loaded_generation {
                 return Err(StoreError("stale generation".into()));
             }
@@ -153,14 +164,20 @@ impl Store {
     /// Write `store.tmp` and fsync it, but do not rename. Used to prove a crash
     /// before publish leaves the previous snapshot loadable.
     pub fn write_temp_for_crash(&mut self) -> Result<(), StoreError> {
-        let guard = self.lock.exclusive().map_err(|e| StoreError(e.to_string()))?;
+        let guard = self
+            .lock
+            .exclusive()
+            .map_err(|e| StoreError(e.to_string()))?;
         write_snapshot_file(&self.temp_path(), &self.doc, true)?;
         drop(guard);
         Ok(())
     }
 
     pub fn hold_exclusive_after_temp(&mut self) -> Result<LockGuard<'_>, StoreError> {
-        let guard = self.lock.exclusive().map_err(|e| StoreError(e.to_string()))?;
+        let guard = self
+            .lock
+            .exclusive()
+            .map_err(|e| StoreError(e.to_string()))?;
         write_snapshot_file(&self.temp_path(), &self.doc, true)?;
         Ok(guard)
     }
@@ -186,7 +203,10 @@ impl Store {
         if self.doc.get(key).and_then(|v| v.as_array()).is_none() {
             self.doc.insert(key, Value::Array(Vec::new()));
         }
-        self.doc.get_mut(key).and_then(|v| v.as_array_mut()).unwrap()
+        self.doc
+            .get_mut(key)
+            .and_then(|v| v.as_array_mut())
+            .unwrap()
     }
 
     pub fn array(&self, key: &str) -> Vec<Value> {
@@ -248,8 +268,18 @@ impl Store {
         self.hash_by_file.clear();
         self.blame_by_file.clear();
         self.co_by_file.clear();
-        index_by(self.doc.get("code_units"), "id", "file_path", &mut self.units_by_id, &mut self.units_by_file);
-        index_one(self.doc.get("test_edges"), "code_id", &mut self.edges_by_code);
+        index_by(
+            self.doc.get("code_units"),
+            "id",
+            "file_path",
+            &mut self.units_by_id,
+            &mut self.units_by_file,
+        );
+        index_one(
+            self.doc.get("test_edges"),
+            "code_id",
+            &mut self.edges_by_code,
+        );
         index_one(self.doc.get("churn"), "file_path", &mut self.churn_by_file);
         index_hashes(self.doc.get("file_hashes"), &mut self.hash_by_file);
         index_one(self.doc.get("blame"), "file_path", &mut self.blame_by_file);
@@ -257,8 +287,16 @@ impl Store {
     }
 }
 
-fn index_by(value: Option<&Value>, id_key: &str, file_key: &str, by_id: &mut HashMap<String, usize>, by_file: &mut HashMap<String, Vec<usize>>) {
-    let Some(rows) = value.and_then(|v| v.as_array()) else { return };
+fn index_by(
+    value: Option<&Value>,
+    id_key: &str,
+    file_key: &str,
+    by_id: &mut HashMap<String, usize>,
+    by_file: &mut HashMap<String, Vec<usize>>,
+) {
+    let Some(rows) = value.and_then(|v| v.as_array()) else {
+        return;
+    };
     for (i, row) in rows.iter().enumerate() {
         if let Some(id) = row.get(id_key).and_then(|v| v.as_str()) {
             by_id.insert(id.to_string(), i);
@@ -270,7 +308,9 @@ fn index_by(value: Option<&Value>, id_key: &str, file_key: &str, by_id: &mut Has
 }
 
 fn index_one(value: Option<&Value>, key: &str, into: &mut HashMap<String, Vec<usize>>) {
-    let Some(rows) = value.and_then(|v| v.as_array()) else { return };
+    let Some(rows) = value.and_then(|v| v.as_array()) else {
+        return;
+    };
     for (i, row) in rows.iter().enumerate() {
         if let Some(id) = row.get(key).and_then(|v| v.as_str()) {
             into.entry(id.to_string()).or_default().push(i);
@@ -279,16 +319,23 @@ fn index_one(value: Option<&Value>, key: &str, into: &mut HashMap<String, Vec<us
 }
 
 fn index_hashes(value: Option<&Value>, into: &mut HashMap<String, String>) {
-    let Some(rows) = value.and_then(|v| v.as_array()) else { return };
+    let Some(rows) = value.and_then(|v| v.as_array()) else {
+        return;
+    };
     for row in rows {
-        if let (Some(file), Some(hash)) = (row.get("file_path").and_then(|v| v.as_str()), row.get("hash").and_then(|v| v.as_str())) {
+        if let (Some(file), Some(hash)) = (
+            row.get("file_path").and_then(|v| v.as_str()),
+            row.get("hash").and_then(|v| v.as_str()),
+        ) {
             into.insert(file.to_string(), hash.to_string());
         }
     }
 }
 
 fn index_co(value: Option<&Value>, into: &mut HashMap<String, Vec<usize>>) {
-    let Some(rows) = value.and_then(|v| v.as_array()) else { return };
+    let Some(rows) = value.and_then(|v| v.as_array()) else {
+        return;
+    };
     for (i, row) in rows.iter().enumerate() {
         let a = row.get("file_a").and_then(|v| v.as_str()).unwrap_or("");
         let b = row.get("file_b").and_then(|v| v.as_str()).unwrap_or("");
@@ -304,7 +351,10 @@ fn index_co(value: Option<&Value>, into: &mut HashMap<String, Vec<usize>>) {
 fn file_stamp(path: &Path) -> Option<(u64, u128)> {
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
-    let nanos = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let nanos = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
     Some((meta.len(), nanos))
 }
 
@@ -312,7 +362,8 @@ pub fn reject_storage_dir(dir: &Path) -> Result<(), StoreError> {
     let raw = dir.to_string_lossy();
     if raw == ":memory:" || raw.starts_with("file:") {
         return Err(StoreError(
-            "storage directory must be a real directory, not a SQLite URI (:memory: or file:)".into(),
+            "storage directory must be a real directory, not a SQLite URI (:memory: or file:)"
+                .into(),
         ));
     }
     Ok(())
@@ -388,8 +439,14 @@ fn compact_table(rows: &[Value]) -> Option<Value> {
     }
     Some(Value::object(vec![
         ("table".into(), Value::Int(1)),
-        ("cols".into(), Value::Array(cols.iter().map(|c| Value::String(c.to_string())).collect())),
-        ("dict".into(), Value::Array(is_text.iter().map(|t| Value::Bool(*t)).collect())),
+        (
+            "cols".into(),
+            Value::Array(cols.iter().map(|c| Value::String(c.to_string())).collect()),
+        ),
+        (
+            "dict".into(),
+            Value::Array(is_text.iter().map(|t| Value::Bool(*t)).collect()),
+        ),
         ("strings".into(), Value::Array(strings)),
         ("rows".into(), Value::Array(out_rows)),
     ]))
@@ -399,8 +456,18 @@ fn expand_table(table: &Value) -> Option<Vec<Value>> {
     if table.get("table").and_then(|v| v.as_i64()) != Some(1) {
         return None;
     }
-    let cols: Vec<json::SharedStr> = table.get("cols")?.as_array()?.iter().map(|c| c.as_str().map(json::SharedStr::from)).collect::<Option<_>>()?;
-    let dict: Vec<bool> = table.get("dict")?.as_array()?.iter().map(|d| d.as_bool().unwrap_or(false)).collect();
+    let cols: Vec<json::SharedStr> = table
+        .get("cols")?
+        .as_array()?
+        .iter()
+        .map(|c| c.as_str().map(json::SharedStr::from))
+        .collect::<Option<_>>()?;
+    let dict: Vec<bool> = table
+        .get("dict")?
+        .as_array()?
+        .iter()
+        .map(|d| d.as_bool().unwrap_or(false))
+        .collect();
     let strings = table.get("strings")?.as_array()?;
     let rows = table.get("rows")?.as_array()?;
     rows.iter()
@@ -411,7 +478,11 @@ fn expand_table(table: &Value) -> Option<Vec<Value>> {
                 .zip(cells)
                 .zip(&dict)
                 .map(|((c, v), text)| {
-                    let value = if *text { strings.get(v.as_i64()? as usize)?.clone() } else { v.clone() };
+                    let value = if *text {
+                        strings.get(v.as_i64()? as usize)?.clone()
+                    } else {
+                        v.clone()
+                    };
                     Some((c.clone(), value))
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -422,16 +493,26 @@ fn expand_table(table: &Value) -> Option<Vec<Value>> {
 
 /// The snapshot text: compact tables for `COMPACT_TABLES`, plain JSON for the rest.
 fn snapshot_text(doc: &Value) -> Result<String, StoreError> {
-    let Some(pairs) = doc.as_object() else { return json::to_string(doc).map_err(|e| StoreError(e.message)) };
+    let Some(pairs) = doc.as_object() else {
+        return json::to_string(doc).map_err(|e| StoreError(e.message));
+    };
     let mut text = String::from("{");
     for (i, (k, v)) in pairs.iter().enumerate() {
         if i > 0 {
             text.push(',');
         }
-        text.push_str(&json::to_string(&Value::String(k.to_string())).map_err(|e| StoreError(e.message))?);
+        text.push_str(
+            &json::to_string(&Value::String(k.to_string())).map_err(|e| StoreError(e.message))?,
+        );
         text.push(':');
-        let compact = if COMPACT_TABLES.contains(&k.as_ref()) { v.as_array().and_then(compact_table) } else { None };
-        text.push_str(&json::to_string(compact.as_ref().unwrap_or(v)).map_err(|e| StoreError(e.message))?);
+        let compact = if COMPACT_TABLES.contains(&k.as_ref()) {
+            v.as_array().and_then(compact_table)
+        } else {
+            None
+        };
+        text.push_str(
+            &json::to_string(compact.as_ref().unwrap_or(v)).map_err(|e| StoreError(e.message))?,
+        );
     }
     text.push('}');
     if text.len() > json::MAX_INPUT {
@@ -448,7 +529,8 @@ fn write_snapshot_file(path: &Path, doc: &Value, durable: bool) -> Result<(), St
         .truncate(true)
         .open(path)
         .map_err(|e| StoreError(e.to_string()))?;
-    file.write_all(text.as_bytes()).map_err(|e| StoreError(e.to_string()))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| StoreError(e.to_string()))?;
     if durable {
         file.sync_all().map_err(|e| StoreError(e.to_string()))?;
     }
@@ -478,9 +560,11 @@ fn read_snapshot(path: &Path) -> Result<Value, StoreError> {
 }
 
 pub fn meta_get(doc: &Value, key: &str) -> Option<String> {
-    doc.get("meta")?.get(key)?.as_str().map(|s| s.to_string()).or_else(|| {
-        doc.get("meta")?.get(key)?.as_i64().map(|i| i.to_string())
-    })
+    doc.get("meta")?
+        .get(key)?
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| doc.get("meta")?.get(key)?.as_i64().map(|i| i.to_string()))
 }
 
 pub fn meta_set(doc: &mut Value, key: &str, value: &str) {
@@ -499,7 +583,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn scratch() -> PathBuf {
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let p = std::env::temp_dir().join(format!("chisel-store-{n}"));
         fs::create_dir_all(&p).unwrap();
         p
@@ -509,13 +596,19 @@ mod tests {
     fn edges_and_blame_are_compact_on_disk_and_plain_in_memory() {
         let dir = scratch().join("compact");
         let mut store = Store::open(&dir).unwrap();
-        let edge = |t: &str, c: &str, w: f64| Value::object(vec![
-            ("test_id".into(), Value::String(t.into())),
-            ("code_id".into(), Value::String(c.into())),
-            ("edge_type".into(), Value::String("call".into())),
-            ("weight".into(), Value::Float(w)),
-        ]);
-        let edges = vec![edge("tests/a.rs:t1", "src/a.rs:f:function", 1.0), edge("tests/a.rs:t2", "src/a.rs:f:function", 0.5), edge("tests/a.rs:t1", "src/b.rs:g:function", 0.8)];
+        let edge = |t: &str, c: &str, w: f64| {
+            Value::object(vec![
+                ("test_id".into(), Value::String(t.into())),
+                ("code_id".into(), Value::String(c.into())),
+                ("edge_type".into(), Value::String("call".into())),
+                ("weight".into(), Value::Float(w)),
+            ])
+        };
+        let edges = vec![
+            edge("tests/a.rs:t1", "src/a.rs:f:function", 1.0),
+            edge("tests/a.rs:t2", "src/a.rs:f:function", 0.5),
+            edge("tests/a.rs:t1", "src/b.rs:g:function", 0.8),
+        ];
         store.doc.insert("test_edges", Value::Array(edges.clone()));
         let blame = vec![Value::object(vec![
             ("file_path".into(), Value::String("src/a.rs".into())),
@@ -525,8 +618,17 @@ mod tests {
         store.doc.insert("blame", Value::Array(blame.clone()));
         store.save().unwrap();
         let raw = fs::read_to_string(store.snapshot_path()).unwrap();
-        assert!(raw.contains(r#""test_edges":{"table":1,"cols":["test_id","code_id","edge_type","weight"]"#), "{raw}");
-        assert_eq!(raw.matches("src/a.rs:f:function").count(), 1, "strings are stored once: {raw}");
+        assert!(
+            raw.contains(
+                r#""test_edges":{"table":1,"cols":["test_id","code_id","edge_type","weight"]"#
+            ),
+            "{raw}"
+        );
+        assert_eq!(
+            raw.matches("src/a.rs:f:function").count(),
+            1,
+            "strings are stored once: {raw}"
+        );
         let again = Store::open(&dir).unwrap();
         assert_eq!(again.rows("test_edges"), edges.as_slice());
         assert_eq!(again.rows("blame"), blame.as_slice());
@@ -536,10 +638,19 @@ mod tests {
     fn a_snapshot_over_the_old_32_mib_limit_reads_back() {
         let dir = scratch().join("big");
         let mut store = Store::open(&dir).unwrap();
-        store.doc.insert("padding", Value::String("x".repeat(40 << 20)));
+        store
+            .doc
+            .insert("padding", Value::String("x".repeat(40 << 20)));
         store.save().unwrap();
         let again = Store::open(&dir).unwrap();
-        assert_eq!(again.doc.get("padding").and_then(|v| v.as_str()).map(str::len), Some(40 << 20));
+        assert_eq!(
+            again
+                .doc
+                .get("padding")
+                .and_then(|v| v.as_str())
+                .map(str::len),
+            Some(40 << 20)
+        );
     }
 
     #[test]
@@ -550,11 +661,17 @@ mod tests {
         fs::write(dir.join("chisel.db"), b"SQLite format 3\x00not our store").unwrap();
         let mut store = Store::open(&dir).unwrap();
         assert!(store.snapshot_path().ends_with("store"));
-        assert!(!store.snapshot_path().to_string_lossy().ends_with("chisel.db"));
+        assert!(!store
+            .snapshot_path()
+            .to_string_lossy()
+            .ends_with("chisel.db"));
         store.doc.insert("token", Value::String("live".into()));
         store.save().unwrap();
         let again = Store::open(&dir).unwrap();
-        assert_eq!(again.doc.get("token").and_then(|v| v.as_str()), Some("live"));
+        assert_eq!(
+            again.doc.get("token").and_then(|v| v.as_str()),
+            Some("live")
+        );
         let db = fs::read(dir.join("chisel.db")).unwrap();
         assert!(db.starts_with(b"SQLite format 3"));
     }
@@ -569,7 +686,10 @@ mod tests {
         store.write_temp_for_crash().unwrap();
         assert!(dir.join("store.tmp").exists());
         let loaded = Store::open(&dir).unwrap();
-        assert_eq!(loaded.doc.get("token").and_then(|v| v.as_str()), Some("first"));
+        assert_eq!(
+            loaded.doc.get("token").and_then(|v| v.as_str()),
+            Some("first")
+        );
         assert!(loaded.snapshot_path().ends_with("store"));
     }
 }

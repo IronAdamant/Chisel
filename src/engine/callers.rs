@@ -9,9 +9,9 @@
 
 use super::analyze::{declared_types, narrow_by_call_site, type_files};
 use super::resolve::{type_idents, Ctx, RustResolver, TYPE_MENTIONED};
-use crate::extract::rust_items::local_types;
 use super::*;
 use crate::extract::calls::{call_sites, call_sites_scoped, use_paths, CallSite};
+use crate::extract::rust_items::local_types;
 
 /// A function that calls a changed function, `hops` calls away (1: calls it directly).
 pub(super) struct Caller {
@@ -40,7 +40,14 @@ pub(super) const MAX_CALLERS_PER_FUNCTION: usize = 40;
 /// A function on the walk: (file, name, its ids, the changed function it leads to, the owner
 /// types of the definitions meant, `None` for any).
 /// The last field is the changed function's file.
-type Hop = (String, String, Vec<String>, String, Option<BTreeSet<String>>, String);
+type Hop = (
+    String,
+    String,
+    Vec<String>,
+    String,
+    Option<BTreeSet<String>>,
+    String,
+);
 
 struct Unit<'a> {
     id: &'a str,
@@ -63,21 +70,33 @@ pub(super) enum Reach {
 /// method of a trait impl or a trait (callable wherever the trait is).
 pub(super) fn rust_reach(text: &str, line: usize) -> Reach {
     let lines: Vec<&str> = text.lines().collect();
-    let Some(def) = lines.get(line.saturating_sub(1)) else { return Reach::Anywhere };
+    let Some(def) = lines.get(line.saturating_sub(1)) else {
+        return Reach::Anywhere;
+    };
     let mut sig = def.trim_start();
     while sig.starts_with("#[") {
-        sig = sig.find(']').map(|e| sig[e + 1..].trim_start()).unwrap_or("");
+        sig = sig
+            .find(']')
+            .map(|e| sig[e + 1..].trim_start())
+            .unwrap_or("");
     }
     let indent = def.len() - def.trim_start().len();
     if indent > 0 {
         // The enclosing item: the nearest line above with less indentation.
         for above in lines[..line.saturating_sub(1)].iter().rev() {
             let t = above.trim_start();
-            if t.is_empty() || above.len() - t.len() >= indent || t.starts_with("//") || t.starts_with('#') || t.starts_with('}') {
+            if t.is_empty()
+                || above.len() - t.len() >= indent
+                || t.starts_with("//")
+                || t.starts_with('#')
+                || t.starts_with('}')
+            {
                 continue;
             }
             let item = t.trim_start_matches("pub ").trim_start_matches("unsafe ");
-            if item.starts_with("trait ") || (item.starts_with("impl") && item.split_whitespace().any(|w| w == "for")) {
+            if item.starts_with("trait ")
+                || (item.starts_with("impl") && item.split_whitespace().any(|w| w == "for"))
+            {
                 return Reach::Anywhere;
             }
             break;
@@ -116,15 +135,39 @@ impl Engine {
         let mut funcs: BTreeMap<&str, Vec<Unit>> = BTreeMap::new();
         let mut starts: HashMap<&str, usize> = HashMap::new();
         for u in code_units {
-            let (Some(id), Some(file), Some(name)) = (u.get("id").and_then(|v| v.as_str()), u.get("file_path").and_then(|v| v.as_str()), u.get("name").and_then(|v| v.as_str())) else { continue };
+            let (Some(id), Some(file), Some(name)) = (
+                u.get("id").and_then(|v| v.as_str()),
+                u.get("file_path").and_then(|v| v.as_str()),
+                u.get("name").and_then(|v| v.as_str()),
+            ) else {
+                continue;
+            };
             id_file.insert(id, file);
-            if is_test_unit_row(u) || !matches!(u.get("unit_type").and_then(|v| v.as_str()), Some("function" | "async_function" | "method")) {
+            if is_test_unit_row(u)
+                || !matches!(
+                    u.get("unit_type").and_then(|v| v.as_str()),
+                    Some("function" | "async_function" | "method")
+                )
+            {
                 continue;
             }
             by_name.entry(name).or_default().push(id.to_string());
-            let start = u.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0).max(1) as usize;
-            let end = u.get("line_end").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-            funcs.entry(file).or_default().push(Unit { id, name, start, end });
+            let start = u
+                .get("line_start")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .max(1) as usize;
+            let end = u
+                .get("line_end")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .max(0) as usize;
+            funcs.entry(file).or_default().push(Unit {
+                id,
+                name,
+                start,
+                end,
+            });
             starts.insert(id, start);
         }
         for ids in by_name.values_mut() {
@@ -148,10 +191,21 @@ impl Engine {
         let mut frontier: Vec<Hop> = seeds
             .iter()
             .map(|(f, n)| {
-                let ids: Vec<String> = funcs.get(f.as_str()).into_iter().flatten().filter(|u| u.name == n).map(|u| u.id.to_string()).collect();
+                let ids: Vec<String> = funcs
+                    .get(f.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter(|u| u.name == n)
+                    .map(|u| u.id.to_string())
+                    .collect();
                 let owners = self.changed_owners.get(&(f.clone(), n.clone())).cloned();
                 // `GlyphAtlas::new` when one type's definition changed, else the bare name.
-                let label = match owners.as_ref().filter(|o| o.len() == 1).and_then(|o| o.iter().next()).filter(|o| !o.is_empty()) {
+                let label = match owners
+                    .as_ref()
+                    .filter(|o| o.len() == 1)
+                    .and_then(|o| o.iter().next())
+                    .filter(|o| !o.is_empty())
+                {
                     Some(owner) => format!("{owner}::{n}"),
                     None => n.clone(),
                 };
@@ -170,22 +224,38 @@ impl Engine {
                 let rust = lang == Some("rust");
                 let candidates: Vec<&str> = if narrowing {
                     let own = crates.crate_of(file);
-                    let text = texts.entry(file_key(&funcs, file)).or_insert_with(|| fs::read_to_string(sources.path(file)).unwrap_or_default());
+                    let text = texts.entry(file_key(&funcs, file)).or_insert_with(|| {
+                        fs::read_to_string(sources.path(file)).unwrap_or_default()
+                    });
                     // A private Rust function is called only from its module; pub(crate) only from its crate.
-                    let reach = if rust { ids.iter().filter_map(|i| starts.get(i.as_str())).map(|l| rust_reach(text, *l)).max_by_key(|r| *r as u8).unwrap_or(Reach::Anywhere) } else { Reach::Anywhere };
+                    let reach = if rust {
+                        ids.iter()
+                            .filter_map(|i| starts.get(i.as_str()))
+                            .map(|l| rust_reach(text, *l))
+                            .max_by_key(|r| *r as u8)
+                            .unwrap_or(Reach::Anywhere)
+                    } else {
+                        Reach::Anywhere
+                    };
                     let mut c: Vec<&str> = funcs
                         .keys()
                         .copied()
                         .filter(|f| match reach {
                             Reach::Module => in_module(file, f),
                             Reach::Crate => crates.crate_of(f) == own,
-                            Reach::Anywhere => extract::detect_language(f) == lang && crates.allows(f, file),
+                            Reach::Anywhere => {
+                                extract::detect_language(f) == lang && crates.allows(f, file)
+                            }
                         })
                         .collect();
                     c.sort_by_cached_key(|f| (*f != file.as_str(), crates.crate_of(f) != own));
                     c
                 } else {
-                    funcs.keys().copied().filter(|f| *f == file.as_str()).collect()
+                    funcs
+                        .keys()
+                        .copied()
+                        .filter(|f| *f == file.as_str())
+                        .collect()
                 };
                 let mut found: Vec<(String, String, usize)> = Vec::new();
                 let matched = by_name.get(name.as_str()).cloned().unwrap_or_default();
@@ -195,25 +265,52 @@ impl Engine {
                     if !narrowing || cand == file.as_str() {
                         return true;
                     }
-                    let key = format!("{cand}|{name}|{:?}|{}|{}", site.quals, site.method, site.free);
+                    let key = format!(
+                        "{cand}|{name}|{:?}|{}|{}",
+                        site.quals, site.method, site.free
+                    );
                     if let Some(hit) = verdicts.get(&key) {
                         return *hit;
                     }
-                    let file_uses = uses.entry(cand.to_string()).or_insert_with(|| use_paths(text));
-                    let mut declares = |f: &str, ty: &str| declared.entry(f.to_string()).or_insert_with(|| declared_types(&fs::read_to_string(sources.path(f)).unwrap_or_default())).contains(ty);
-                    let kept = narrow_by_call_site(cand, name, matched.clone(), Some(site), file_uses, &id_file, &types, &mut declares);
+                    let file_uses = uses
+                        .entry(cand.to_string())
+                        .or_insert_with(|| use_paths(text));
+                    let mut declares = |f: &str, ty: &str| {
+                        declared
+                            .entry(f.to_string())
+                            .or_insert_with(|| {
+                                declared_types(
+                                    &fs::read_to_string(sources.path(f)).unwrap_or_default(),
+                                )
+                            })
+                            .contains(ty)
+                    };
+                    let kept = narrow_by_call_site(
+                        cand,
+                        name,
+                        matched.clone(),
+                        Some(site),
+                        file_uses,
+                        &id_file,
+                        &types,
+                        &mut declares,
+                    );
                     let hit = kept.iter().any(|k| ids.contains(k));
                     verdicts.insert(key, hit);
                     hit
                 };
                 'files: for cand in candidates {
-                    let text = texts.entry(cand).or_insert_with(|| fs::read_to_string(sources.path(cand)).unwrap_or_default());
+                    let text = texts.entry(cand).or_insert_with(|| {
+                        fs::read_to_string(sources.path(cand)).unwrap_or_default()
+                    });
                     if !text.contains(name.as_str()) {
                         continue;
                     }
                     // One pass over the file first: most files that mention a name never call it.
                     let whole = file_sites.entry(cand).or_insert_with(|| call_sites(text));
-                    let Some(any) = whole.get(name.as_str()) else { continue };
+                    let Some(any) = whole.get(name.as_str()) else {
+                        continue;
+                    };
                     // Rust is resolved per caller below, with its own `self` and locals.
                     if !rust && !points_here(cand, any, text) {
                         continue;
@@ -223,25 +320,45 @@ impl Engine {
                         if ids.iter().any(|i| i == u.id) || u.end < u.start {
                             continue;
                         }
-                        let body = lines.iter().skip(u.start - 1).take(u.end + 1 - u.start).copied().collect::<Vec<_>>().join("\n");
+                        let body = lines
+                            .iter()
+                            .skip(u.start - 1)
+                            .take(u.end + 1 - u.start)
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .join("\n");
                         if !body.contains(name.as_str()) {
                             continue;
                         }
                         let sites = call_sites_scoped(&body);
-                        let Some(site) = sites.get(name.as_str()) else { continue };
+                        let Some(site) = sites.get(name.as_str()) else {
+                            continue;
+                        };
                         let hit = if rust {
-                            let file_uses = rust_uses.entry(cand.to_string()).or_insert_with(|| use_paths(text));
+                            let file_uses = rust_uses
+                                .entry(cand.to_string())
+                                .or_insert_with(|| use_paths(text));
                             let locals = local_types(&body);
                             let idents = type_idents(&body, file_uses);
                             let self_type = resolver.self_type_at(cand, u.start);
-                            let ctx = Ctx { file: cand, uses: file_uses, locals: &locals, self_type: self_type.as_deref(), idents: &idents };
+                            let ctx = Ctx {
+                                file: cand,
+                                uses: file_uses,
+                                locals: &locals,
+                                self_type: self_type.as_deref(),
+                                idents: &idents,
+                            };
                             // Resolved through a type or path, or named in the caller; by name only
                             // in the changed function's own file.
-                            resolver.resolve(&ctx, name, Some(site), &matched, &id_file).iter().any(|r| {
-                                ids.contains(&r.id)
-                                    && (r.owner.is_empty() || owners.as_ref().is_none_or(|o| o.contains(&r.owner)))
-                                    && (r.conf >= TYPE_MENTIONED || cand == file.as_str())
-                            })
+                            resolver
+                                .resolve(&ctx, name, Some(site), &matched, &id_file)
+                                .iter()
+                                .any(|r| {
+                                    ids.contains(&r.id)
+                                        && (r.owner.is_empty()
+                                            || owners.as_ref().is_none_or(|o| o.contains(&r.owner)))
+                                        && (r.conf >= TYPE_MENTIONED || cand == file.as_str())
+                                })
                         } else {
                             points_here(cand, site, text)
                         };
@@ -263,10 +380,30 @@ impl Engine {
                     }
                     let cfile = id_file.get(id.as_str()).copied().unwrap_or("").to_string();
                     // The caller's own owner, so the next hop resolves through its type.
-                    let owner = if extract::detect_language(&cfile) == Some("rust") { resolver.self_type_at(&cfile, start).unwrap_or_default() } else { String::new() };
-                    let next_owners = (extract::detect_language(&cfile) == Some("rust")).then(|| [owner.clone()].into_iter().collect());
-                    out.push(Caller { id: id.clone(), name: caller.clone(), reaches: reaches.clone(), reaches_file: reaches_file.clone(), owner, via: name.clone(), hops });
-                    next.push((cfile, caller, vec![id], reaches.clone(), next_owners, reaches_file.clone()));
+                    let owner = if extract::detect_language(&cfile) == Some("rust") {
+                        resolver.self_type_at(&cfile, start).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let next_owners = (extract::detect_language(&cfile) == Some("rust"))
+                        .then(|| [owner.clone()].into_iter().collect());
+                    out.push(Caller {
+                        id: id.clone(),
+                        name: caller.clone(),
+                        reaches: reaches.clone(),
+                        reaches_file: reaches_file.clone(),
+                        owner,
+                        via: name.clone(),
+                        hops,
+                    });
+                    next.push((
+                        cfile,
+                        caller,
+                        vec![id],
+                        reaches.clone(),
+                        next_owners,
+                        reaches_file.clone(),
+                    ));
                 }
             }
             frontier = next;
@@ -285,7 +422,12 @@ mod tests {
     #[test]
     fn rust_visibility_bounds_where_callers_can_be() {
         let text = "pub fn open() {}\nfn helper() {}\npub(crate) fn shared() {}\nimpl Spec {\n    fn private(&self) {}\n    pub fn names(&self) {}\n}\nimpl Add for Vec3 {\n    fn add(self, o: Vec3) -> Vec3 { o }\n}\npub trait Twice {\n    fn twice(&self) -> f32 { 0.0 }\n}\n";
-        let at = |name: &str| text.lines().position(|l| l.contains(&format!("fn {name}("))).unwrap() + 1;
+        let at = |name: &str| {
+            text.lines()
+                .position(|l| l.contains(&format!("fn {name}(")))
+                .unwrap()
+                + 1
+        };
         assert_eq!(rust_reach(text, at("open")), Reach::Anywhere);
         assert_eq!(rust_reach(text, at("helper")), Reach::Module);
         assert_eq!(rust_reach(text, at("shared")), Reach::Crate);
@@ -294,7 +436,12 @@ mod tests {
         // Trait methods have no `pub` but are callable wherever the trait is.
         assert_eq!(rust_reach(text, at("add")), Reach::Anywhere);
         assert_eq!(rust_reach(text, at("twice")), Reach::Anywhere);
-        assert!(in_module("src/geom.rs", "src/geom/shapes.rs") && in_module("src/a/mod.rs", "src/a/b.rs"));
-        assert!(!in_module("src/geom.rs", "src/solve.rs") && in_module("src/lib.rs", "src/solve.rs"));
+        assert!(
+            in_module("src/geom.rs", "src/geom/shapes.rs")
+                && in_module("src/a/mod.rs", "src/a/b.rs")
+        );
+        assert!(
+            !in_module("src/geom.rs", "src/solve.rs") && in_module("src/lib.rs", "src/solve.rs")
+        );
     }
 }

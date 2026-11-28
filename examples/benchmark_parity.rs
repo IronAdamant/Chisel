@@ -21,8 +21,18 @@ use std::time::{Duration, Instant};
 
 const RUNS: usize = 5;
 const ORDER: [&str; 12] = [
-    "startup", "cold_analyze", "warm_analyze", "warm_update", "impact", "suggest_tests",
-    "risk_map", "test_gaps", "triage", "churn", "coupling", "stats",
+    "startup",
+    "cold_analyze",
+    "warm_analyze",
+    "warm_update",
+    "impact",
+    "suggest_tests",
+    "risk_map",
+    "test_gaps",
+    "triage",
+    "churn",
+    "coupling",
+    "stats",
 ];
 const USAGE: &str = "usage: benchmark_parity --rust BIN --python BIN --small DIR --large DIR [--small-file PATH] [--large-file PATH] [--out FILE]";
 
@@ -40,7 +50,15 @@ struct Args {
 /// `--name value` or `--name=value`. Errors exit 2 with the usage line.
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut found: BTreeMap<&str, String> = BTreeMap::new();
-    let names = ["rust", "python", "small", "large", "small-file", "large-file", "out"];
+    let names = [
+        "rust",
+        "python",
+        "small",
+        "large",
+        "small-file",
+        "large-file",
+        "out",
+    ];
     let mut i = 0;
     while i < argv.len() {
         let arg = &argv[i];
@@ -48,22 +66,38 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             Some((k, v)) if k.starts_with("--") => (k, Some(v.to_string())),
             _ => (arg.as_str(), None),
         };
-        let name = key.strip_prefix("--").and_then(|k| names.iter().find(|n| **n == k)).ok_or_else(|| format!("unknown argument {arg}; expected one of --{}", names.join(", --")))?;
+        let name = key
+            .strip_prefix("--")
+            .and_then(|k| names.iter().find(|n| **n == k))
+            .ok_or_else(|| {
+                format!(
+                    "unknown argument {arg}; expected one of --{}",
+                    names.join(", --")
+                )
+            })?;
         let value = match inline {
             Some(v) => v,
             None => {
                 i += 1;
-                argv.get(i).filter(|v| !v.starts_with("--")).cloned().ok_or_else(|| format!("--{name} needs a value"))?
+                argv.get(i)
+                    .filter(|v| !v.starts_with("--"))
+                    .cloned()
+                    .ok_or_else(|| format!("--{name} needs a value"))?
             }
         };
         found.insert(name, value);
         i += 1;
     }
-    let missing: Vec<String> = ["rust", "python", "small", "large"].iter().filter(|n| !found.contains_key(**n)).map(|n| format!("--{n}")).collect();
+    let missing: Vec<String> = ["rust", "python", "small", "large"]
+        .iter()
+        .filter(|n| !found.contains_key(**n))
+        .map(|n| format!("--{n}"))
+        .collect();
     if !missing.is_empty() {
         return Err(format!("missing {}", missing.join(", ")));
     }
-    let mut take = |name: &str, default: &str| found.remove(name).unwrap_or_else(|| default.to_string());
+    let mut take =
+        |name: &str, default: &str| found.remove(name).unwrap_or_else(|| default.to_string());
     Ok(Args {
         rust: take("rust", ""),
         python: take("python", ""),
@@ -76,7 +110,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 }
 
 fn capture(cmd: &[&str]) -> String {
-    match Command::new(cmd[0]).args(&cmd[1..]).stderr(Stdio::null()).output() {
+    match Command::new(cmd[0])
+        .args(&cmd[1..])
+        .stderr(Stdio::null())
+        .output()
+    {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => "unavailable".into(),
     }
@@ -88,13 +126,24 @@ fn uname(flag: &str) -> Option<String> {
 }
 
 fn machine_spec() -> Vec<(String, String)> {
-    let machine = std::env::var("PROCESSOR_ARCHITECTURE").ok().or_else(|| uname("-m")).unwrap_or_else(|| std::env::consts::ARCH.to_string());
+    let machine = std::env::var("PROCESSOR_ARCHITECTURE")
+        .ok()
+        .or_else(|| uname("-m"))
+        .unwrap_or_else(|| std::env::consts::ARCH.to_string());
     let system = match (uname("-s"), uname("-r")) {
         (Some(s), Some(r)) if !cfg!(windows) => format!("{s}-{r}-{machine}"),
         _ => format!("{}-{}", std::env::consts::OS, machine),
     };
-    let python = ["python3", "python"].iter().map(|p| capture(&[p, "--version"])).find(|v| v.starts_with("Python ")).map(|v| v["Python ".len()..].to_string()).unwrap_or_else(|| "unavailable".into());
-    let cpu = std::env::var("PROCESSOR_IDENTIFIER").ok().or_else(|| uname("-p")).unwrap_or_else(|| "unknown".into());
+    let python = ["python3", "python"]
+        .iter()
+        .map(|p| capture(&[p, "--version"]))
+        .find(|v| v.starts_with("Python "))
+        .map(|v| v["Python ".len()..].to_string())
+        .unwrap_or_else(|| "unavailable".into());
+    let cpu = std::env::var("PROCESSOR_IDENTIFIER")
+        .ok()
+        .or_else(|| uname("-p"))
+        .unwrap_or_else(|| "unknown".into());
     let mut spec = vec![
         ("system".to_string(), system),
         ("python".to_string(), python),
@@ -103,9 +152,23 @@ fn machine_spec() -> Vec<(String, String)> {
     ];
     for (key, cmd) in [
         ("uname", vec!["uname", "-a"]),
-        ("cpu_model", vec!["bash", "-lc", "lscpu | awk -F: '/Model name/ {print $2; exit}'"]),
+        (
+            "cpu_model",
+            vec![
+                "bash",
+                "-lc",
+                "lscpu | awk -F: '/Model name/ {print $2; exit}'",
+            ],
+        ),
         ("nproc", vec!["nproc"]),
-        ("mem_gb", vec!["bash", "-lc", "awk '/MemTotal/ {printf \"%.1f\", $2/1024/1024}' /proc/meminfo"]),
+        (
+            "mem_gb",
+            vec![
+                "bash",
+                "-lc",
+                "awk '/MemTotal/ {printf \"%.1f\", $2/1024/1024}' /proc/meminfo",
+            ],
+        ),
         ("rustc", vec!["rustc", "--version"]),
     ] {
         spec.push((key.to_string(), capture(&cmd)));
@@ -128,10 +191,23 @@ struct Sample {
 }
 
 fn measure(cmd: &[String], cwd: &Path) -> Sample {
-    let child = Command::new(&cmd[0]).args(&cmd[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let child = Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
     let child = match child {
         Ok(c) => c,
-        Err(e) => return Sample { ms: 0.0, rss_kb: None, code: -1, stderr: e.to_string() },
+        Err(e) => {
+            return Sample {
+                ms: 0.0,
+                rss_kb: None,
+                code: -1,
+                stderr: e.to_string(),
+            }
+        }
     };
     let pid = child.id();
     let peak = Arc::new(AtomicU64::new(0));
@@ -153,7 +229,10 @@ fn measure(cmd: &[String], cwd: &Path) -> Sample {
     stop.store(true, Ordering::SeqCst);
     let _ = sampler.join();
     let (code, stderr) = match out {
-        Ok(o) => (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned()),
+        Ok(o) => (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        ),
         Err(e) => (-1, e.to_string()),
     };
     let tail: String = {
@@ -161,13 +240,26 @@ fn measure(cmd: &[String], cwd: &Path) -> Sample {
         chars[chars.len().saturating_sub(500)..].iter().collect()
     };
     let rss = peak.load(Ordering::SeqCst);
-    Sample { ms, rss_kb: (rss > 0).then_some(rss), code, stderr: tail }
+    Sample {
+        ms,
+        rss_kb: (rss > 0).then_some(rss),
+        code,
+        stderr: tail,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Summary {
-    Ok { median_ms: f64, min_ms: f64, max_ms: f64, n: usize, peak_rss_kb: Option<u64> },
-    Failed { error: String },
+    Ok {
+        median_ms: f64,
+        min_ms: f64,
+        max_ms: f64,
+        n: usize,
+        peak_rss_kb: Option<u64>,
+    },
+    Failed {
+        error: String,
+    },
 }
 
 fn round1(x: f64) -> f64 {
@@ -175,12 +267,25 @@ fn round1(x: f64) -> f64 {
 }
 
 fn summarise(samples: &[Sample]) -> Summary {
-    let mut values: Vec<f64> = samples.iter().filter(|s| s.code == 0).map(|s| s.ms).collect();
+    let mut values: Vec<f64> = samples
+        .iter()
+        .filter(|s| s.code == 0)
+        .map(|s| s.ms)
+        .collect();
     if values.is_empty() {
-        return Summary::Failed { error: samples.last().map(|s| s.stderr.clone()).unwrap_or_else(|| "no runs".into()) };
+        return Summary::Failed {
+            error: samples
+                .last()
+                .map(|s| s.stderr.clone())
+                .unwrap_or_else(|| "no runs".into()),
+        };
     }
     values.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let rss = samples.iter().filter(|s| s.code == 0).filter_map(|s| s.rss_kb).max();
+    let rss = samples
+        .iter()
+        .filter(|s| s.code == 0)
+        .filter_map(|s| s.rss_kb)
+        .max();
     Summary::Ok {
         median_ms: round1(values[values.len() / 2]),
         min_ms: round1(values[0]),
@@ -192,7 +297,12 @@ fn summarise(samples: &[Sample]) -> Summary {
 
 fn fmt(summary: Option<&Summary>) -> String {
     match summary {
-        Some(Summary::Ok { median_ms, min_ms, max_ms, .. }) => format!("{median_ms:.1} ({min_ms:.1}\u{2013}{max_ms:.1})"),
+        Some(Summary::Ok {
+            median_ms,
+            min_ms,
+            max_ms,
+            ..
+        }) => format!("{median_ms:.1} ({min_ms:.1}\u{2013}{max_ms:.1})"),
         _ => "not measured".into(),
     }
 }
@@ -201,11 +311,23 @@ fn git(dir: &Path, args: &[&str], dated: bool) {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(dir);
     if dated {
-        cmd.env("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z").env("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z");
+        cmd.env("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z");
     }
-    let status = cmd.status().unwrap_or_else(|e| fail(&format!("git {}: {e}", args.join(" "))));
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| fail(&format!("git {}: {e}", args.join(" "))));
     if !status.success() {
-        fail(&format!("Command '{}' returned non-zero exit status {}.", ["git"].iter().chain(args).copied().collect::<Vec<_>>().join(" "), status.code().unwrap_or(-1)));
+        fail(&format!(
+            "Command '{}' returned non-zero exit status {}.",
+            ["git"]
+                .iter()
+                .chain(args)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" "),
+            status.code().unwrap_or(-1)
+        ));
     }
 }
 
@@ -218,11 +340,19 @@ fn prepare_small(path: &Path) {
     if path.join(".git").exists() {
         return;
     }
-    let write = |rel: &str, text: &str| fs::write(path.join(rel), text).unwrap_or_else(|e| fail(&format!("write {rel}: {e}")));
+    let write = |rel: &str, text: &str| {
+        fs::write(path.join(rel), text).unwrap_or_else(|e| fail(&format!("write {rel}: {e}")))
+    };
     fs::create_dir_all(path.join("src")).unwrap_or_else(|e| fail(&e.to_string()));
     fs::create_dir_all(path.join("tests")).unwrap_or_else(|e| fail(&e.to_string()));
-    write("src/calc.py", "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n");
-    write("tests/test_calc.py", "from src.calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n");
+    write(
+        "src/calc.py",
+        "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n",
+    );
+    write(
+        "tests/test_calc.py",
+        "from src.calc import add\n\ndef test_add():\n    assert add(1, 1) == 2\n",
+    );
     git(path, &["init", "-b", "main"], false);
     git(path, &["config", "user.email", "bench@example.com"], false);
     git(path, &["config", "user.name", "Bench"], false);
@@ -230,10 +360,25 @@ fn prepare_small(path: &Path) {
     git(path, &["commit", "-m", "init"], true);
 }
 
-fn run_suite(label: &str, binary: &str, project: &Path, storage: &Path, impact_file: &str) -> BTreeMap<String, Summary> {
+fn run_suite(
+    label: &str,
+    binary: &str,
+    project: &Path,
+    storage: &Path,
+    impact_file: &str,
+) -> BTreeMap<String, Summary> {
     let tail = |cmd: &[&str]| -> Vec<String> {
-        let mut v: Vec<String> = std::iter::once(binary).chain(cmd.iter().copied()).map(String::from).collect();
-        v.extend(["--json".to_string(), "--project-dir".into(), project.display().to_string(), "--storage-dir".into(), storage.display().to_string()]);
+        let mut v: Vec<String> = std::iter::once(binary)
+            .chain(cmd.iter().copied())
+            .map(String::from)
+            .collect();
+        v.extend([
+            "--json".to_string(),
+            "--project-dir".into(),
+            project.display().to_string(),
+            "--storage-dir".into(),
+            storage.display().to_string(),
+        ]);
         v
     };
     let commands: Vec<(&str, Vec<String>)> = vec![
@@ -259,9 +404,15 @@ fn run_suite(label: &str, binary: &str, project: &Path, storage: &Path, impact_f
                 let _ = fs::remove_dir_all(storage);
             } else if name != "startup" && !storage.exists() {
                 // Queries need a snapshot. Build one if a previous cold run was skipped.
-                let _ = Command::new(binary).args(&tail(&["analyze", "."])[1..]).current_dir(project).output();
+                let _ = Command::new(binary)
+                    .args(&tail(&["analyze", "."])[1..])
+                    .current_dir(project)
+                    .output();
             }
-            samples.push(measure(&cmd, if name == "startup" { &here } else { project }));
+            samples.push(measure(
+                &cmd,
+                if name == "startup" { &here } else { project },
+            ));
             if samples.last().unwrap().code != 0 && name != "startup" {
                 break;
             }
@@ -278,7 +429,11 @@ fn snapshot_counts(storage: &Path) -> String {
     let snap = storage.join("store");
     if snap.is_file() {
         let text = String::from_utf8_lossy(&fs::read(&snap).unwrap_or_default()).into_owned();
-        return format!("rust snapshot bytes {}, test_units mentions {}", text.chars().count(), text.matches("\"framework\"").count());
+        return format!(
+            "rust snapshot bytes {}, test_units mentions {}",
+            text.chars().count(),
+            text.matches("\"framework\"").count()
+        );
     }
     let db = storage.join("chisel.db");
     if db.is_file() {
@@ -294,9 +449,15 @@ fn snapshot_counts(storage: &Path) -> String {
 /// `Path.resolve()`: absolute, symlinks resolved when the path exists, no `\\?\` prefix.
 fn resolve(path: &str) -> String {
     let p = Path::new(path);
-    let abs = fs::canonicalize(p).unwrap_or_else(|_| std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()));
+    let abs = fs::canonicalize(p).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|d| d.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    });
     let text = abs.display().to_string();
-    text.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(text)
+    text.strip_prefix(r"\\?\")
+        .map(str::to_string)
+        .unwrap_or(text)
 }
 
 /// `/tmp/<name>` on Unix. On Windows `/tmp` is relative to the current drive, and the timed
@@ -312,16 +473,36 @@ fn bench_dir(name: &str) -> PathBuf {
 
 type Results = BTreeMap<(&'static str, &'static str), BTreeMap<String, Summary>>;
 
-fn render(spec: &[(String, String)], rust_bin: &str, py_bin: &str, results: &Results, counts: &[String; 4]) -> String {
+fn render(
+    spec: &[(String, String)],
+    rust_bin: &str,
+    py_bin: &str,
+    results: &Results,
+    counts: &[String; 4],
+) -> String {
     let mut lines: Vec<String> = ["# Chisel benchmark results", "", "Generated by `cargo run --release --example benchmark_parity`. Every figure is from a real run.", "", "## Machine", ""].map(String::from).to_vec();
     for (key, value) in spec {
         lines.push(format!("- {key}: {value}"));
     }
-    lines.extend(["".into(), format!("Rust binary: `{rust_bin}`"), format!("Python binary: `{py_bin}`"), format!("Runs per command: {RUNS}"), "".into()]);
+    lines.extend([
+        "".into(),
+        format!("Rust binary: `{rust_bin}`"),
+        format!("Python binary: `{py_bin}`"),
+        format!("Runs per command: {RUNS}"),
+        "".into(),
+    ]);
     lines.push("Times are median milliseconds, with the minimum and maximum in parentheses. Peak RSS is the highest VmHWM sampled from /proc during each run, in KiB.".into());
     lines.push("".into());
     let cells = |name: &str, cell: &dyn Fn(Option<&Summary>) -> String| -> String {
-        let row: Vec<String> = [("small", "python"), ("small", "rust"), ("large", "python"), ("large", "rust")].iter().map(|key| cell(results.get(key).and_then(|m| m.get(name)))).collect();
+        let row: Vec<String> = [
+            ("small", "python"),
+            ("small", "rust"),
+            ("large", "python"),
+            ("large", "rust"),
+        ]
+        .iter()
+        .map(|key| cell(results.get(key).and_then(|m| m.get(name))))
+        .collect();
         format!("| {name} | {} |", row.join(" | "))
     };
     lines.push("| Command | Python small | Rust small | Python large | Rust large |".into());
@@ -329,9 +510,21 @@ fn render(spec: &[(String, String)], rust_bin: &str, py_bin: &str, results: &Res
     for name in ORDER {
         lines.push(cells(name, &fmt));
     }
-    lines.extend(["", "## Peak RSS (KiB)", "", "| Command | Python small | Rust small | Python large | Rust large |", "|---|---:|---:|---:|---:|"].map(String::from));
+    lines.extend(
+        [
+            "",
+            "## Peak RSS (KiB)",
+            "",
+            "| Command | Python small | Rust small | Python large | Rust large |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        .map(String::from),
+    );
     let rss = |s: Option<&Summary>| match s {
-        Some(Summary::Ok { peak_rss_kb: Some(kb), .. }) if *kb > 0 => kb.to_string(),
+        Some(Summary::Ok {
+            peak_rss_kb: Some(kb),
+            ..
+        }) if *kb > 0 => kb.to_string(),
         _ => "n/a".into(),
     };
     for name in ORDER {
@@ -342,7 +535,9 @@ fn render(spec: &[(String, String)], rust_bin: &str, py_bin: &str, results: &Res
     for side in ["small", "large"] {
         for imp in ["python", "rust"] {
             for name in ORDER {
-                if let Some(Summary::Failed { error }) = results.get(&(side, imp)).and_then(|m| m.get(name)) {
+                if let Some(Summary::Failed { error }) =
+                    results.get(&(side, imp)).and_then(|m| m.get(name))
+                {
                     any_fail = true;
                     lines.push(format!("- {imp} {side} {name}: {}", error.trim()));
                 }
@@ -352,8 +547,15 @@ fn render(spec: &[(String, String)], rust_bin: &str, py_bin: &str, results: &Res
     if !any_fail {
         lines.push("None.".into());
     }
-    lines.extend(["".into(), "## Snapshot counts after the timed runs".into(), "".into()]);
-    for (label, count) in ["small rust", "small python", "large rust", "large python"].iter().zip(counts) {
+    lines.extend([
+        "".into(),
+        "## Snapshot counts after the timed runs".into(),
+        "".into(),
+    ]);
+    for (label, count) in ["small rust", "small python", "large rust", "large python"]
+        .iter()
+        .zip(counts)
+    {
         lines.push(format!("- {label}: {count}"));
     }
     lines.push("".into());
@@ -379,12 +581,42 @@ fn main() {
     }
     let spec = machine_spec();
     let (rust_bin, py_bin) = (resolve(&args.rust), resolve(&args.python));
-    let stores = ["chisel-bench-small-rust", "chisel-bench-small-py", "chisel-bench-large-rust", "chisel-bench-large-py"].map(bench_dir);
+    let stores = [
+        "chisel-bench-small-rust",
+        "chisel-bench-small-py",
+        "chisel-bench-large-rust",
+        "chisel-bench-large-py",
+    ]
+    .map(bench_dir);
     let mut results: Results = BTreeMap::new();
-    results.insert(("small", "rust"), run_suite("rust-small", &rust_bin, &small, &stores[0], &args.small_file));
-    results.insert(("small", "python"), run_suite("py-small", &py_bin, &small, &stores[1], &args.small_file));
-    results.insert(("large", "rust"), run_suite("rust-large", &rust_bin, &large, &stores[2], &args.large_file));
-    results.insert(("large", "python"), run_suite("py-large", &py_bin, &large, &stores[3], &args.large_file));
+    results.insert(
+        ("small", "rust"),
+        run_suite(
+            "rust-small",
+            &rust_bin,
+            &small,
+            &stores[0],
+            &args.small_file,
+        ),
+    );
+    results.insert(
+        ("small", "python"),
+        run_suite("py-small", &py_bin, &small, &stores[1], &args.small_file),
+    );
+    results.insert(
+        ("large", "rust"),
+        run_suite(
+            "rust-large",
+            &rust_bin,
+            &large,
+            &stores[2],
+            &args.large_file,
+        ),
+    );
+    results.insert(
+        ("large", "python"),
+        run_suite("py-large", &py_bin, &large, &stores[3], &args.large_file),
+    );
     let counts = stores.each_ref().map(|s| snapshot_counts(s));
     let text = render(&spec, &rust_bin, &py_bin, &results, &counts);
     fs::write(&args.out, &text).unwrap_or_else(|e| fail(&format!("write {}: {e}", args.out)));
@@ -396,7 +628,12 @@ mod tests {
     use super::*;
 
     fn sample(ms: f64, code: i32, rss: Option<u64>) -> Sample {
-        Sample { ms, rss_kb: rss, code, stderr: format!("err{ms}") }
+        Sample {
+            ms,
+            rss_kb: rss,
+            code,
+            stderr: format!("err{ms}"),
+        }
     }
 
     fn argv(items: &[&str]) -> Vec<String> {
@@ -405,27 +642,74 @@ mod tests {
 
     #[test]
     fn median_is_the_upper_middle_of_successful_runs() {
-        let s = summarise(&[sample(5.0, 0, Some(10)), sample(1.04, 0, None), sample(3.0, 0, Some(30)), sample(99.0, 1, Some(999)), sample(2.0, 0, None)]);
-        assert_eq!(s, Summary::Ok { median_ms: 3.0, min_ms: 1.0, max_ms: 5.0, n: 4, peak_rss_kb: Some(30) });
+        let s = summarise(&[
+            sample(5.0, 0, Some(10)),
+            sample(1.04, 0, None),
+            sample(3.0, 0, Some(30)),
+            sample(99.0, 1, Some(999)),
+            sample(2.0, 0, None),
+        ]);
+        assert_eq!(
+            s,
+            Summary::Ok {
+                median_ms: 3.0,
+                min_ms: 1.0,
+                max_ms: 5.0,
+                n: 4,
+                peak_rss_kb: Some(30)
+            }
+        );
         assert_eq!(fmt(Some(&s)), "3.0 (1.0\u{2013}5.0)");
     }
 
     #[test]
     fn all_failed_runs_report_the_last_stderr() {
         let s = summarise(&[sample(1.0, 2, None), sample(2.0, 3, None)]);
-        assert_eq!(s, Summary::Failed { error: "err2".into() });
+        assert_eq!(
+            s,
+            Summary::Failed {
+                error: "err2".into()
+            }
+        );
         assert_eq!(fmt(Some(&s)), "not measured");
         assert_eq!(fmt(None), "not measured");
-        assert_eq!(summarise(&[]), Summary::Failed { error: "no runs".into() });
+        assert_eq!(
+            summarise(&[]),
+            Summary::Failed {
+                error: "no runs".into()
+            }
+        );
     }
 
     #[test]
     fn argument_errors_name_the_fix() {
-        let a = parse_args(&argv(&["--rust", "r", "--python=p", "--small", "s", "--large", "l"])).unwrap();
-        assert_eq!((a.small_file.as_str(), a.large_file.as_str(), a.out.as_str()), ("src/calc.py", "django/http/request.py", "scripts/benchmark_results.md"));
+        let a = parse_args(&argv(&[
+            "--rust",
+            "r",
+            "--python=p",
+            "--small",
+            "s",
+            "--large",
+            "l",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (a.small_file.as_str(), a.large_file.as_str(), a.out.as_str()),
+            (
+                "src/calc.py",
+                "django/http/request.py",
+                "scripts/benchmark_results.md"
+            )
+        );
         assert_eq!(a.python, "p");
-        assert_eq!(parse_args(&argv(&["--rust", "r"])).unwrap_err(), "missing --python, --small, --large");
-        assert_eq!(parse_args(&argv(&["--rust"])).unwrap_err(), "--rust needs a value");
+        assert_eq!(
+            parse_args(&argv(&["--rust", "r"])).unwrap_err(),
+            "missing --python, --small, --large"
+        );
+        assert_eq!(
+            parse_args(&argv(&["--rust"])).unwrap_err(),
+            "--rust needs a value"
+        );
         assert_eq!(parse_args(&argv(&["--bogus", "x"])).unwrap_err(), "unknown argument --bogus; expected one of --rust, --python, --small, --large, --small-file, --large-file, --out");
     }
 
@@ -442,16 +726,44 @@ mod tests {
     fn report_lists_failures_and_missing_rss() {
         let mut results: Results = BTreeMap::new();
         let mut ok = BTreeMap::new();
-        ok.insert("stats".to_string(), Summary::Ok { median_ms: 1.0, min_ms: 0.5, max_ms: 2.0, n: 5, peak_rss_kb: None });
+        ok.insert(
+            "stats".to_string(),
+            Summary::Ok {
+                median_ms: 1.0,
+                min_ms: 0.5,
+                max_ms: 2.0,
+                n: 5,
+                peak_rss_kb: None,
+            },
+        );
         results.insert(("small", "rust"), ok);
         let mut bad = BTreeMap::new();
-        bad.insert("stats".to_string(), Summary::Failed { error: " boom \n".into() });
+        bad.insert(
+            "stats".to_string(),
+            Summary::Failed {
+                error: " boom \n".into(),
+            },
+        );
         results.insert(("large", "python"), bad);
         let counts = ["a".to_string(), "b".into(), "c".into(), "d".into()];
-        let text = render(&[("nproc".into(), "4".into())], "/r", "/p", &results, &counts);
-        assert!(text.contains("| stats | not measured | 1.0 (0.5\u{2013}2.0) | not measured | not measured |"), "{text}");
+        let text = render(
+            &[("nproc".into(), "4".into())],
+            "/r",
+            "/p",
+            &results,
+            &counts,
+        );
+        assert!(
+            text.contains(
+                "| stats | not measured | 1.0 (0.5\u{2013}2.0) | not measured | not measured |"
+            ),
+            "{text}"
+        );
         assert!(text.contains("| stats | n/a | n/a | n/a | n/a |"), "{text}");
         assert!(text.contains("- python large stats: boom\n"), "{text}");
-        assert!(text.contains("- nproc: 4\n") && text.contains("- large python: d\n"), "{text}");
+        assert!(
+            text.contains("- nproc: 4\n") && text.contains("- large python: d\n"),
+            "{text}"
+        );
     }
 }
