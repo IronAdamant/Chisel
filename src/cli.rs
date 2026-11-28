@@ -306,6 +306,24 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         } else if a == "--since" {
             i += 1;
             since = Some(argv.get(i).ok_or("missing --since")?.clone());
+        } else if a == "--branches" {
+            // `coupling --branches [a,b]`: files two or more live branches change.
+            let list = argv.get(i + 1).filter(|v| !v.starts_with('-')).cloned();
+            if list.is_some() {
+                i += 1;
+            }
+            extra.push((
+                "branches".into(),
+                match list {
+                    Some(names) => Value::Array(
+                        names
+                            .split(',')
+                            .map(|b| Value::String(b.trim().to_string()))
+                            .collect(),
+                    ),
+                    None => Value::Bool(true),
+                },
+            ));
         } else if a == "--brief" {
             brief = true;
         } else if a == "--write" {
@@ -362,6 +380,9 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     if !explicit_project {
         match crate::engine::git_root(&project_dir) {
             Some(root) => project_dir = root,
+            // Mem-Harness starts each server in the project root it chose: that folder is the
+            // project, repository or not.
+            None if crate::engine::under_harness() => {}
             None => no_project = Some(no_project_message(&project_dir)),
         }
     }
@@ -491,6 +512,7 @@ pub fn run(args: &Args) -> Result<i32, String> {
             )?;
             return Ok(0);
         }
+        "ready" => return Ok(crate::ready::run(args)),
         "help" => {
             return Ok(match args.positionals.first() {
                 Some(cmd) => {

@@ -9,7 +9,7 @@ pub fn compute_next_steps(tool_name: &str, result: &Value) -> Vec<Value> {
             tool_step(
                 "job_status",
                 Value::object(vec![("job_id".into(), Value::String(id.into()))]),
-                "Poll until the update job is completed",
+                "Waits until the update job ends",
             ),
             tool_step(
                 tool_name,
@@ -26,13 +26,21 @@ pub fn compute_next_steps(tool_name: &str, result: &Value) -> Vec<Value> {
                 "Populate analysis data",
             )];
         }
-        if status == "auto_queued" {
+        if matches!(status, "auto_queued" | "building" | "running" | "queued") {
             if let Some(id) = result.get("job_id").and_then(|v| v.as_str()) {
-                return vec![tool_step(
+                let mut steps = vec![tool_step(
                     "job_status",
                     Value::object(vec![("job_id".into(), Value::String(id.into()))]),
-                    "Wait for the job; job_status waits for the result",
+                    "Waits until the job ends and returns its result; call it once, do not poll",
                 )];
+                if status == "building" {
+                    steps.push(tool_step(
+                        tool_name,
+                        Value::object(vec![]),
+                        "Call again with the same arguments once the job is completed",
+                    ));
+                }
+                return steps;
             }
         }
         if status == "stale_db" {
@@ -112,7 +120,7 @@ pub fn compute_next_steps(tool_name: &str, result: &Value) -> Vec<Value> {
                 vec![tool_step(
                     "job_status",
                     Value::object(vec![("job_id".into(), Value::String(id.into()))]),
-                    "Poll until the job finishes",
+                    "Waits until the job ends and returns its result",
                 )]
             } else {
                 Vec::new()
@@ -416,7 +424,7 @@ fn hints_job_status(result: &Value) -> Vec<Value> {
             vec![tool_step(
                 "job_status",
                 Value::object(vec![("job_id".into(), Value::String(id.into()))]),
-                "Job still running. Poll again",
+                "Still running after waitSeconds: call without waitSeconds to wait until it ends",
             )]
         }
         Some("completed") => vec![tool_step(
@@ -429,7 +437,11 @@ fn hints_job_status(result: &Value) -> Vec<Value> {
 }
 
 /// Warn when a JS/TS file builds code with eval or `new Function`, which static edges cannot see.
-pub fn eval_warning(project: &std::path::Path, file_path: Option<&str>) -> Option<Value> {
+pub fn eval_warning(
+    project: &std::path::Path,
+    file_path: Option<&str>,
+    risk_map_on: bool,
+) -> Option<Value> {
     let file_path = file_path?;
     let lower = file_path.to_ascii_lowercase();
     if !lower.ends_with(".js")
@@ -445,11 +457,16 @@ pub fn eval_warning(project: &std::path::Path, file_path: Option<&str>) -> Optio
     if !has_eval_or_function(&text) {
         return None;
     }
+    let mut reason = format!("{file_path} uses eval(...) or new Function(...). Modules loaded that way are invisible to static analysis, so tests of runtime-generated targets are not in this list.");
+    if risk_map_on {
+        reason.push_str(&format!(
+            " Cross-check {}risk_map → unknown_require_count for affected files.",
+            crate::engine::tool_prefix()
+        ));
+    }
     Some(Value::object(vec![
         ("action".into(), Value::String("warn_eval_used".into())),
-        ("reason".into(), Value::String(format!(
-            "{file_path} uses eval(...) or new Function(...). Modules loaded that way are invisible to static analysis, so tests of runtime-generated targets are not in this list. Cross-check risk_map → unknown_require_count for affected files."
-        ))),
+        ("reason".into(), Value::String(reason)),
     ]))
 }
 

@@ -16,6 +16,7 @@ pub mod json;
 pub mod lock;
 pub mod mcp;
 pub mod next_steps;
+pub mod ready;
 pub mod run_cmd;
 pub mod schemas;
 pub mod sqlite_import;

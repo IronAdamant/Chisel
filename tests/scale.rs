@@ -931,11 +931,15 @@ fn statuses_and_small_auto_update_and_queued_job() {
     commit_all(&dir, "init");
     let store = dir.join("store");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
+    // Never analysed: the first read analyses the project, then answers (0.26.0).
     let empty = engine
         .dispatch("diff_impact", &chisel::json::Value::object(vec![]))
         .unwrap();
     let text = chisel::json::to_string(&empty).unwrap();
-    assert!(text.contains("no_data"), "{text}");
+    assert!(
+        text.contains("analyzed_first") && text.contains("no_changes"),
+        "{text}"
+    );
     engine.analyze().unwrap();
     let none = engine
         .dispatch("diff_impact", &chisel::json::Value::object(vec![]))

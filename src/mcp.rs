@@ -15,17 +15,17 @@ use std::time::Duration;
 /// A call to a hidden tool, with its one-line explanation.
 struct DisabledTool(String);
 
-/// Default `CHISEL_MCP_WAIT_SECS`: the longest one call may take before `analyze` or `update`
-/// answers `auto_queued` and goes on as a job (well inside common 60 s client timeouts).
-pub const DEFAULT_WAIT_SECS: u64 = 25;
-
-/// The call budget from `CHISEL_MCP_WAIT_SECS` (whole seconds, 0 to 600; default 25).
+/// How long `analyze` and `update` wait before answering with their `job_id`: until the job
+/// ends (its time limit), unless `CHISEL_MCP_WAIT_SECS` sets a number of seconds (0 to 600) for a
+/// client with a short call timeout. A call's `waitSeconds` beats both.
 pub fn call_budget() -> Duration {
-    let secs = std::env::var("CHISEL_MCP_WAIT_SECS")
+    match std::env::var("CHISEL_MCP_WAIT_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_WAIT_SECS);
-    Duration::from_secs(secs.min(600))
+    {
+        Some(secs) => Duration::from_secs(secs.min(600)),
+        None => crate::engine::job_time_limit() + Duration::from_secs(60),
+    }
 }
 
 /// The engines one server answers for: the project it started with (if any), and every
@@ -244,8 +244,7 @@ pub fn serve(
                 (
                     "instructions".into(),
                     Value::String({
-                        let base = "Storage is .chisel/store. Branch on status. Call analyze when status is no_data. Call diff_impact after edits, before running tests: since=main covers committed work; in a git worktree pass worktree_root. Every tool takes project_dir (absolute path in a git repo) to answer for that repository. analyze and update answer auto_queued with a job_id when still indexing; job_status waits for the result. This process is stdio MCP (chisel serve-mcp).";
-                        let mut lines = vec![base.to_string()];
+                        let mut lines = vec![instructions(groups)];
                         if projects.default.is_none() {
                             lines.push(format!(
                                 "{} Pass project_dir on every call.",
@@ -312,24 +311,35 @@ pub fn serve(
                         if name == "suggest_tests" {
                             let file = args.get("file_path").and_then(|v| v.as_str());
                             if let Some(warning) = engine.as_ref().and_then(|e| {
-                                crate::next_steps::eval_warning(e.project_dir.as_path(), file)
+                                crate::next_steps::eval_warning(
+                                    e.project_dir.as_path(),
+                                    file,
+                                    groups.enabled("risk_map"),
+                                )
                             }) {
                                 steps.push(warning);
                             }
                         }
+                        let steps = visible_steps(steps, groups);
+                        name_tools_in(&mut result, &crate::engine::tool_prefix());
+                        let failed = is_error_reply(name, &result);
                         let mut payload = vec![("result".into(), result)];
                         if !steps.is_empty() {
                             payload.push(("next_steps".into(), Value::Array(steps)));
                         }
                         let text = json::to_string_pretty(&Value::object(payload))
                             .unwrap_or_else(|_| "{\"result\":null}".into());
-                        Value::object(vec![(
+                        let mut reply = vec![(
                             "content".into(),
                             Value::Array(vec![Value::object(vec![
                                 ("type".into(), Value::String("text".into())),
                                 ("text".into(), Value::String(text)),
                             ])]),
-                        )])
+                        )];
+                        if failed {
+                            reply.push(("isError".into(), Value::Bool(true)));
+                        }
+                        Value::object(reply)
                     }
                     Ok(Err(e)) => Value::object(vec![
                         (
@@ -391,6 +401,131 @@ pub fn serve(
         }
     }
     Ok(())
+}
+
+/// The `initialize` instructions: what to call when, naming tools as the agent sees them. Behind
+/// Mem-Harness (`MEM_HARNESS=1`) the advice for a standalone server is left out.
+fn instructions(groups: &ToolFilter) -> String {
+    let t = |name: &str| format!("{}{name}", crate::engine::tool_prefix());
+    let mut text = format!(
+        "Which tests do I need to run for what I just changed? Call {} (in a git worktree pass worktree_root; committed work too: since=main); its run field holds the commands. After the run, {} each result; {} then says which reached tests have no result on this tree. A read tool on a project never analysed analyses it first. {} and {} block until done; pass waitSeconds for an early answer with a job_id, and {} waits for that job. Branch on status.",
+        t("diff_impact"), t("record_result"), t("diff_impact"), t("analyze"), t("update"), t("job_status")
+    );
+    if groups.enabled("issues") {
+        text.push_str(&format!(
+            " A recorded or captured failure becomes an issue: {}.",
+            t("issues")
+        ));
+    }
+    if !crate::engine::under_harness() {
+        text.push_str(" Storage is .chisel/store (CHISEL_STORAGE_DIR). Every tool takes project_dir (absolute path in a git repo) to answer for another repository. This process is stdio MCP (chisel serve-mcp).");
+    }
+    text
+}
+
+/// `next_steps` without steps that name a switched-off tool, and with tool names as the agent
+/// sees them (`MEM_HARNESS_TOOL_PREFIX`).
+fn visible_steps(steps: Vec<Value>, groups: &ToolFilter) -> Vec<Value> {
+    let prefix = crate::engine::tool_prefix();
+    steps
+        .into_iter()
+        .filter(|step| {
+            step.get("tool")
+                .and_then(|v| v.as_str())
+                .is_none_or(|tool| groups.enabled(tool))
+        })
+        .map(|mut step| {
+            if let Some(tool) = step
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .map(|t| t.to_string())
+            {
+                step.insert("tool", Value::String(format!("{prefix}{tool}")));
+            }
+            if let Some(reason) = step
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|r| name_tools(r, &prefix))
+            {
+                step.insert("reason", Value::String(reason));
+            }
+            step
+        })
+        .collect()
+}
+
+/// `text` with every tool name that has an underscore (`record_result`, `diff_impact`) written
+/// as the agent sees it. One-word names are English words too and are left alone; text that
+/// calls one builds the name with the prefix itself.
+pub fn name_tools(text: &str, prefix: &str) -> String {
+    if prefix.is_empty() {
+        return text.to_string();
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut rest = text;
+    'scan: while !rest.is_empty() {
+        for tool in crate::schemas::TOOL_NAMES
+            .iter()
+            .filter(|t| t.contains('_'))
+        {
+            if let Some(after) = rest.strip_prefix(tool) {
+                let before_ok = !out.chars().next_back().is_some_and(word);
+                if before_ok && !after.chars().next().is_some_and(word) {
+                    out.push_str(prefix);
+                    out.push_str(tool);
+                    rest = after;
+                    continue 'scan;
+                }
+            }
+        }
+        let c = rest.chars().next().unwrap_or(' ');
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// The reply's own sentences (`hint`, `summary`, `message`, ...) with tool names as the agent
+/// sees them; data (ids, paths, commands) is left as it is.
+fn name_tools_in(value: &mut Value, prefix: &str) {
+    if prefix.is_empty() {
+        return;
+    }
+    match value {
+        Value::Object(pairs) => {
+            for (k, v) in pairs.iter_mut() {
+                if matches!(
+                    k.as_str(),
+                    "hint"
+                        | "summary"
+                        | "message"
+                        | "reason"
+                        | "run_note"
+                        | "analyzed_first"
+                        | "error"
+                ) {
+                    if let Some(text) = v.as_str().map(|t| name_tools(t, prefix)) {
+                        *v = Value::String(text);
+                        continue;
+                    }
+                }
+                name_tools_in(v, prefix);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| name_tools_in(v, prefix)),
+        _ => {}
+    }
+}
+
+/// Replies that are errors, or that have no answer yet because the snapshot is empty or still
+/// being built, are marked `isError` so an agent never reads them as an empty answer.
+fn is_error_reply(name: &str, result: &Value) -> bool {
+    match result.get("status").and_then(|v| v.as_str()) {
+        Some("error" | "git_error" | "no_data" | "building" | "not_found") => true,
+        Some("failed") => name == "job_status",
+        _ => false,
+    }
 }
 
 /// The call's arguments without `project_dir`, which picks the engine and is not a tool argument.

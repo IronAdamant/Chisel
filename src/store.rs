@@ -10,6 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const STORE_NAME: &str = "store";
+/// Beside the snapshot: its counts, rewritten on every save, so `chisel ready` answers without
+/// parsing a snapshot of many megabytes. Valid only while `store_len`/`store_mtime_ns` match.
+pub const COUNTS_NAME: &str = "counts.json";
 const TMP_NAME: &str = "store.tmp";
 
 #[derive(Debug)]
@@ -156,6 +159,7 @@ impl Store {
             self.publish_temp()?;
             self.loaded_generation = gen;
             self.snapshot_stamp = file_stamp(&self.snapshot_path());
+            write_counts(&self.dir, &self.doc, self.snapshot_stamp);
         }
         self.reindex();
         Ok(())
@@ -346,6 +350,82 @@ fn index_co(value: Option<&Value>, into: &mut HashMap<String, Vec<usize>>) {
             into.entry(b.to_string()).or_default().push(i);
         }
     }
+}
+
+/// The counts `chisel ready` reads, from a snapshot document.
+pub fn counts_of(doc: &Value) -> Value {
+    let len = |k: &str| {
+        Value::Int(
+            doc.get(k)
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0) as i64,
+        )
+    };
+    let running: Vec<Value> = doc
+        .get("jobs")
+        .and_then(|v| v.as_array())
+        .map(|jobs| {
+            jobs.iter()
+                .filter(|j| {
+                    matches!(
+                        j.get("status").and_then(|v| v.as_str()),
+                        Some("queued" | "running")
+                    )
+                })
+                .map(|j| {
+                    Value::object(vec![
+                        (
+                            "job_id".into(),
+                            j.get("job_id").cloned().unwrap_or(Value::Null),
+                        ),
+                        ("kind".into(), j.get("kind").cloned().unwrap_or(Value::Null)),
+                        (
+                            "started_at".into(),
+                            j.get("started_at").cloned().unwrap_or(Value::Null),
+                        ),
+                    ])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let meta = |k: &str| meta_get(doc, k).map(Value::String).unwrap_or(Value::Null);
+    Value::object(vec![
+        ("code_files".into(), len("file_hashes")),
+        ("code_units".into(), len("code_units")),
+        ("test_units".into(), len("test_units")),
+        ("test_edges".into(), len("test_edges")),
+        ("commits".into(), len("commits")),
+        ("test_results".into(), len("test_results")),
+        ("analyzer_version".into(), meta("analyzer_version")),
+        ("analyzed_head".into(), meta("analyzed_head")),
+        ("jobs_running".into(), Value::Array(running)),
+    ])
+}
+
+fn write_counts(dir: &Path, doc: &Value, stamp: Option<(u64, u128)>) {
+    let Some((len, nanos)) = stamp else { return };
+    let mut counts = counts_of(doc);
+    counts.insert("store_len", Value::Int(len as i64));
+    counts.insert("store_mtime_ns", Value::String(nanos.to_string()));
+    if let Ok(text) = json::to_string(&counts) {
+        // A small file rewritten in place: a reader that finds it torn or stale reads the snapshot.
+        let _ = fs::write(dir.join(COUNTS_NAME), text);
+    }
+}
+
+/// The counts beside the snapshot in `dir`, when they describe the snapshot on disk now.
+pub fn read_counts(dir: &Path) -> Option<Value> {
+    let (len, nanos) = file_stamp(&dir.join(STORE_NAME))?;
+    let doc = json::parse(&fs::read_to_string(dir.join(COUNTS_NAME)).ok()?).ok()?;
+    let same = doc.get("store_len").and_then(|v| v.as_i64()) == Some(len as i64)
+        && doc.get("store_mtime_ns").and_then(|v| v.as_str()) == Some(nanos.to_string().as_str());
+    same.then_some(doc)
+}
+
+/// The snapshot in `dir`, parsed without taking its lock or creating anything (for `ready`).
+pub fn peek_snapshot(dir: &Path) -> Result<Value, StoreError> {
+    read_snapshot(&dir.join(STORE_NAME))
 }
 
 fn file_stamp(path: &Path) -> Option<(u64, u128)> {

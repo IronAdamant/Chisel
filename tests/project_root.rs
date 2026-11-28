@@ -342,13 +342,16 @@ fn a_long_analyze_answers_within_the_budget_and_job_status_waits_for_it() {
         started.elapsed()
     );
     assert!(!is_error, "{body:?}");
-    assert_eq!(s(&body, "status"), "auto_queued", "{body:?}");
-    assert!(s(&body, "message").contains("Still indexing"), "{body:?}");
+    assert_eq!(s(&body, "status"), "running", "{body:?}");
+    assert!(
+        s(&body, "summary").contains("is still running after"),
+        "{body:?}"
+    );
     let id = s(&body, "job_id").to_string();
     assert!(id.starts_with("job-"), "{body:?}");
     // A second analyze while it runs waits on the same job instead of starting another.
     let (_, again) = server.call("analyze", "{}");
-    if s(&again, "status") == "auto_queued" {
+    if s(&again, "status") == "running" {
         assert_eq!(s(&again, "job_id"), id, "{again:?}");
     }
     let mut done = None;

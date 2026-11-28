@@ -863,7 +863,7 @@ fn http_suggest_warns_on_eval() {
             )]),
         )
         .unwrap();
-    let warning = chisel::next_steps::eval_warning(&dir, Some("dyn.js")).unwrap();
+    let warning = chisel::next_steps::eval_warning(&dir, Some("dyn.js"), true).unwrap();
     assert_eq!(
         warning.get("action").and_then(|v| v.as_str()),
         Some("warn_eval_used")

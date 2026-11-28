@@ -39,11 +39,70 @@ pub(crate) struct LiveJob {
     /// The finished job's reply (`completed`) or error (`failed`), for `job_status`.
     result: Option<Value>,
     error: Option<String>,
+    /// When the job started: a job past `job_time_limit` stops as a cancel would.
+    started: std::time::Instant,
+}
+
+/// The longest one `analyze` or `update` job may run (`CHISEL_JOB_TIME_LIMIT_SECS`, default six
+/// hours). Past it the job stops between files and ends `failed`, naming the limit.
+pub(crate) fn job_time_limit() -> std::time::Duration {
+    let secs = std::env::var("CHISEL_JOB_TIME_LIMIT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(6 * 3600);
+    std::time::Duration::from_secs(secs)
+}
+
+/// The job ran past `job_time_limit`.
+pub(crate) fn job_over_time(id: &str) -> bool {
+    job_lock()
+        .lock()
+        .ok()
+        .and_then(|jobs| {
+            jobs.iter()
+                .find(|j| j.id == id)
+                .map(|j| j.started.elapsed() > job_time_limit())
+        })
+        .unwrap_or(false)
 }
 
 pub(crate) fn job_lock() -> &'static Mutex<Vec<LiveJob>> {
     static JOBS: Mutex<Vec<LiveJob>> = Mutex::new(Vec::new());
     &JOBS
+}
+
+/// `MEM_HARNESS_TOOL_PREFIX`: behind Mem-Harness an agent sees tool `x` as this prefix plus `x`
+/// (`chisel_` + `diff_impact`). Empty when unset. Every hint that names a tool uses it.
+pub(crate) fn tool_prefix() -> String {
+    std::env::var("MEM_HARNESS_TOOL_PREFIX").unwrap_or_default()
+}
+
+/// `MEM_HARNESS=1`: running behind Mem-Harness, which starts this server in the project root and
+/// owns the configuration, so advice for a standalone set-up is left out.
+pub(crate) fn under_harness() -> bool {
+    std::env::var("MEM_HARNESS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// A one-line account of an `analyze` or `update` reply, for a job's `summary`.
+pub(crate) fn result_counts(result: &Value) -> String {
+    let n = |k: &str| result.get(k).and_then(|v| v.as_i64());
+    if let Some(files) = n("code_files_scanned") {
+        return format!(
+            "{files} code files, {} code units, {} test units, {} test edges, {} commits",
+            n("code_units_found").unwrap_or(0),
+            n("test_units_found").unwrap_or(0),
+            n("test_edges_built").unwrap_or(0),
+            n("commits_parsed").unwrap_or(0)
+        );
+    }
+    if let Some(files) = n("files_updated") {
+        return format!(
+            "{files} files re-indexed, {} new commits",
+            n("new_commits").unwrap_or(0)
+        );
+    }
+    "done".to_string()
 }
 
 pub(crate) const UNASSIGNED_SHARD: &str = "_unassigned";
@@ -174,9 +233,9 @@ pub(crate) fn job_should_stop(id: &str, dir: &Path) -> bool {
         .lock()
         .ok()
         .and_then(|jobs| {
-            jobs.iter()
-                .find(|j| j.id == id)
-                .map(|j| j.cancel || j.status == "cancelled")
+            jobs.iter().find(|j| j.id == id).map(|j| {
+                j.cancel || j.status == "cancelled" || j.started.elapsed() > job_time_limit()
+            })
         })
         .unwrap_or(false)
 }
@@ -199,7 +258,26 @@ pub(crate) fn set_job(id: &str, status: &str, progress: i64) {
     }
 }
 
-const NO_DATA_MSG: &str = "No analysis data. Run 'chisel analyze' on this project first.";
+const NO_DATA_MSG: &str = "No analysis data: the snapshot holds no code units. Call analyze; if it already ran, it found no code file Chisel reads in this project.";
+
+/// Read tools that need the snapshot. On a project never analysed, the first call analyses it
+/// (MCP: as a job, waited for up to `first_use_wait`) and then answers.
+pub(crate) const FIRST_USE_TOOLS: [&str; 14] = [
+    "diff_impact",
+    "suggest_tests",
+    "impact",
+    "test_gaps",
+    "risk_map",
+    "stale_tests",
+    "triage",
+    "stats",
+    "churn",
+    "ownership",
+    "coupling",
+    "history",
+    "who_reviews",
+    "trace",
+];
 
 pub(crate) fn missing_arg(tool: &str, field: &str) -> Value {
     let mut value = Value::object(vec![
@@ -318,6 +396,12 @@ pub struct Engine {
     /// `auto_queued` with its `job_id` when it is still running then; `job_status` waits as long
     /// for the job to finish. `None` (CLI, HTTP, library): calls run to completion.
     pub call_budget: Option<std::time::Duration>,
+    /// Set when this call found no snapshot and analysed the project first: the line the reply
+    /// carries in `analyzed_first`.
+    first_analyzed: Option<String>,
+    /// `record_result` with `worktree_root`: the checkout the tests ran in, whose HEAD and tree
+    /// the result names. `None`: the project itself.
+    result_root: Option<PathBuf>,
     /// `impact`/`diff_impact` depth: 1 is direct edges only; 2 and 3 add tests of the changed
     /// functions' callers, and their callers.
     pub impact_depth: usize,
@@ -381,6 +465,8 @@ impl Engine {
             default_worktree: None,
             inline_jobs: false,
             call_budget: None,
+            first_analyzed: None,
+            result_root: None,
             impact_depth: DEFAULT_IMPACT_DEPTH,
             directory: None,
             source_reads: 0,
@@ -406,6 +492,11 @@ impl Engine {
 
     pub fn set_git_runner(&mut self, runner: git::GitRunner) {
         self.git.set_runner(runner);
+    }
+
+    /// `tool` as the agent sees it (with `MEM_HARNESS_TOOL_PREFIX`).
+    pub(crate) fn tool_name(&self, tool: &str) -> String {
+        format!("{}{tool}", tool_prefix())
     }
 }
 
@@ -465,15 +556,14 @@ pub(crate) fn test_file_patterns() -> &'static str {
     "test_*.py, *_test.py, *_test.go, *_test.rs, tests/*.rs, *_test.dart, *_spec.rb, test_*.rb, *.test.js, *.test.jsx, *.test.ts, *.test.tsx, *.spec.js, *.spec.jsx, *.spec.ts, *.spec.tsx, *Test.cs, *Tests.cs, *Test.java, Test*.java, *Test.kt, *Test.swift, *Tests.swift, *Test.php"
 }
 
-pub(crate) fn analyze_hint(test_files: i64) -> String {
-    if test_files == 0 {
+/// The analyze summary's hint: only when no test file matched, which is worth saying.
+pub(crate) fn analyze_hint(test_files: i64) -> Option<String> {
+    (test_files == 0).then(|| {
         format!(
-            "No test files matched {}. Rust #[test] functions are still recorded when a file is not named like a test. For large repos, use start_job with kind='analyze' to avoid MCP timeouts.",
+            "No test files matched {}. Rust #[test] functions are still recorded when a file is not named like a test.",
             test_file_patterns()
         )
-    } else {
-        "For large repos, use start_job with kind='analyze' to avoid MCP timeouts.".into()
-    }
+    })
 }
 
 pub(crate) fn stale_status() -> Value {
@@ -492,6 +582,13 @@ pub(crate) fn push_extractor_warnings(summary: &mut Vec<(crate::json::SharedStr,
         "extractor_warnings".into(),
         Value::Array(warnings.into_iter().map(Value::String).collect()),
     ));
+}
+
+/// The Adsertio evidence pointer for a recorded test result. The path stays the logical
+/// `.chisel/store` wherever `CHISEL_STORAGE_DIR` puts the snapshot (Adsertio reads that
+/// variable); an `adsertio_claim` accepts it as it is.
+pub(crate) fn evidence_pointer(test_id: &str) -> String {
+    format!("chisel:.chisel/store#test:{test_id}")
 }
 
 pub(crate) fn normalize_test_id(id: &str) -> String {

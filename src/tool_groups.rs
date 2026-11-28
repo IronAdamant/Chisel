@@ -30,6 +30,8 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "suggest_tests",
             "record_result",
             "stats",
+            "job_status",
+            "cancel_job",
         ],
     ),
     ("risk", &["risk_map", "test_gaps", "triage", "stale_tests"]),
@@ -37,10 +39,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
         "history",
         &["churn", "ownership", "coupling", "history", "who_reviews"],
     ),
-    (
-        "maintenance",
-        &["start_job", "job_status", "cancel_job", "optimize_storage"],
-    ),
+    ("maintenance", &["start_job", "optimize_storage"]),
     (
         "locks",
         &[
@@ -537,7 +536,11 @@ impl Surface {
             return Vec::new();
         }
         let mut lines = self.file.warnings.clone();
-        lines.push(self.filter.summary());
+        // Behind Mem-Harness the harness owns the switches; the switched-off groups are not
+        // named to the agent (it has no way to turn them on from here).
+        if !crate::engine::under_harness() {
+            lines.push(self.filter.summary());
+        }
         lines
     }
 }

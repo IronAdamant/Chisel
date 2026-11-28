@@ -714,6 +714,14 @@ impl Engine {
                 tied = rows.iter().filter(|r| key(r) == boundary).count();
             }
         }
+        let mut reached: Vec<String> = Vec::new();
+        for r in rows.iter().chain(guard_rows.iter()) {
+            if let Some(id) = r.get("test_id").and_then(|v| v.as_str()) {
+                if !reached.iter().any(|x| x == id) {
+                    reached.push(id.to_string());
+                }
+            }
+        }
         let mut items = rows;
         let rest = items.split_off(cut);
         let mut pairs: Vec<(crate::json::SharedStr, Value)> = Vec::new();
@@ -755,7 +763,80 @@ impl Engine {
                 Value::Array(notes.into_iter().map(Value::String).collect()),
             ));
         }
+        if let Some(on_tree) = self.results_on_tree(&reached) {
+            pairs.extend(on_tree);
+        }
         Value::Object(pairs)
+    }
+
+    /// Which reached tests have a recorded result on the working tree as it is now (its git tree
+    /// id, as `record_result` stores it): `tested_on_tree {tree, passed, failed}` counts and
+    /// `not_run_on_tree`, the ids with none (at most 30; `not_run_on_tree_total` past that).
+    /// Only once any result names a tree: a project that records nothing is not told every test
+    /// is unrun.
+    pub(super) fn results_on_tree(
+        &self,
+        reached: &[String],
+    ) -> Option<Vec<(crate::json::SharedStr, Value)>> {
+        if reached.is_empty() {
+            return None;
+        }
+        let passes = self
+            .store
+            .doc
+            .get("test_passes")
+            .and_then(|v| v.as_object());
+        let any_tree = passes.is_some_and(|p| p.iter().any(|(_, v)| v.get("tree").is_some()))
+            || self
+                .store
+                .rows("test_results")
+                .iter()
+                .any(|r| r.get("tree").is_some());
+        if !any_tree {
+            return None;
+        }
+        let tree = self.tested_tree()?.tree;
+        let mut latest: HashMap<String, &Value> = HashMap::new();
+        for row in self.store.rows("test_results") {
+            if let Some(id) = row.get("test_id").and_then(|v| v.as_str()) {
+                latest.insert(normalize_test_id(id), row);
+            }
+        }
+        let (mut passed, mut failed, mut not_run) = (0i64, 0i64, Vec::new());
+        for id in reached {
+            let key = normalize_test_id(id);
+            let row = latest
+                .get(&key)
+                .filter(|r| r.get("tree").and_then(|v| v.as_str()) == Some(tree.as_str()));
+            let pass_here = passes
+                .and_then(|p| p.iter().find(|(k, _)| k.as_str() == key))
+                .is_some_and(|(_, v)| {
+                    v.get("tree").and_then(|t| t.as_str()) == Some(tree.as_str())
+                });
+            match row.and_then(|r| r.get("passed").and_then(|v| v.as_bool())) {
+                Some(true) => passed += 1,
+                Some(false) => failed += 1,
+                None if pass_here => passed += 1,
+                None => not_run.push(id.clone()),
+            }
+        }
+        let mut out: Vec<(crate::json::SharedStr, Value)> = vec![(
+            "tested_on_tree".into(),
+            Value::object(vec![
+                ("tree".into(), Value::String(tree)),
+                ("passed".into(), Value::Int(passed)),
+                ("failed".into(), Value::Int(failed)),
+            ]),
+        )];
+        let total = not_run.len();
+        out.push((
+            "not_run_on_tree".into(),
+            Value::Array(not_run.into_iter().take(30).map(Value::String).collect()),
+        ));
+        if total > 30 {
+            out.push(("not_run_on_tree_total".into(), Value::Int(total as i64)));
+        }
+        Some(out)
     }
 
     /// Rows not listed, per Cargo package (Rust) or test folder: `{group, tests, top, run}`,

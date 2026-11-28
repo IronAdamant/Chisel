@@ -17,6 +17,41 @@ fn cached_exists(cache: &mut HashMap<String, bool>, project: &std::path::Path, p
     ok
 }
 
+/// `coupling`'s `branches`: `true` (every live branch) or a list of branch names.
+fn live_branch_arg(args: &Value) -> Option<Option<Vec<String>>> {
+    match args.get("branches")? {
+        Value::Bool(true) => Some(None),
+        Value::Array(items) => Some(Some(
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect(),
+        )),
+        other => other.as_str().map(|s| {
+            Some(
+                s.split([',', ' '])
+                    .map(|b| b.trim().to_string())
+                    .filter(|b| !b.is_empty())
+                    .collect(),
+            )
+        }),
+    }
+}
+
+/// `waitSeconds` (whole or fractional seconds, at most the job time limit).
+fn wait_seconds(args: &Value) -> Option<std::time::Duration> {
+    let secs = args
+        .get("waitSeconds")
+        .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)))?;
+    Some(std::time::Duration::from_secs_f64(secs.max(0.0)).min(job_wait_cap()))
+}
+
+/// The longest `job_status` waits: the job's time limit and a minute for it to notice.
+fn job_wait_cap() -> std::time::Duration {
+    job_time_limit() + std::time::Duration::from_secs(60)
+}
+
 fn cross_edge_key(edge: &Value) -> String {
     format!(
         "{}|{}|{}",
@@ -2597,7 +2632,7 @@ impl Engine {
         let (reason, hint, job) = match plan {
             AutoPlan::Skip(reason) => {
                 let hint = match reason {
-                    "too_many_changed_files" => format!("Auto-update skipped: more than {} files changed and no update job could start. Call start_job with kind update, then job_status, then this tool again.", self.auto_update_limit),
+                    "too_many_changed_files" => format!("Auto-update skipped: more than {} files changed and no update job could start. Call {}, then this tool again.", self.auto_update_limit, self.tool_name("update")),
                     _ => "Run 'chisel update' first to include new or changed files.".to_string(),
                 };
                 (reason, hint, None)
@@ -2609,9 +2644,9 @@ impl Engine {
                 limit,
             } => {
                 let hint = if reason == "background_job_running" {
-                    format!("An update job ({job_id}) is already running; this answer is from the snapshot before it. Call job_status with job_id {job_id} until it is completed, then this tool again.")
+                    format!("An update job ({job_id}) is already running; this answer is from the snapshot before it. Call {} with job_id {job_id} (it waits until the job ends), then this tool again.", self.tool_name("job_status"))
                 } else {
-                    format!("{changed} files changed (auto_update_limit {limit}): update job {job_id} started; this answer is from the snapshot before it. Call job_status with job_id {job_id} until it is completed, then this tool again.")
+                    format!("{changed} files changed (auto_update_limit {limit}): update job {job_id} started; this answer is from the snapshot before it. Call {} with job_id {job_id} (it waits until the job ends), then this tool again.", self.tool_name("job_status"))
                 };
                 (reason, hint, Some(job_id))
             }
@@ -2715,7 +2750,102 @@ impl Engine {
         ]))
     }
 
+    /// The project was analysed at least once (an analysed project with no code has no units).
+    pub fn analyzed(&self) -> bool {
+        self.has_data() || store::meta_get(&self.store.doc, "analyzer_version").is_some()
+    }
+
+    /// How long a read tool waits for the first analyze before answering `building` with the job
+    /// (`CHISEL_MCP_WAIT_SECS`, default 90 s). The CLI analyses inline.
+    fn first_use_wait(&self) -> std::time::Duration {
+        let secs = std::env::var("CHISEL_MCP_WAIT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(90);
+        std::time::Duration::from_secs(secs)
+    }
+
+    /// A read tool on a project never analysed: analyse it first. `None` when there is nothing to
+    /// do or the analysis finished (the call then answers, with `analyzed_first`); otherwise the
+    /// answer to give instead: `building` with the job, or the error the analysis hit.
+    fn first_use(&mut self, name: &str, args: &Value) -> Option<Value> {
+        if !FIRST_USE_TOOLS.contains(&name)
+            || !self.shards.is_empty()
+            || self.shard_view.is_some()
+            || self.overlay_base.is_some()
+        {
+            return None;
+        }
+        if first_missing_required(name, args).is_some()
+            || (name == "coupling" && args.get("branches").is_some())
+        {
+            return None;
+        }
+        let _ = self.store.reload();
+        if self.analyzed() {
+            return None;
+        }
+        let begun = std::time::Instant::now();
+        let reply = if self.inline_jobs || self.call_budget.is_none() {
+            self.analyze()
+        } else {
+            let wait = self.first_use_wait();
+            self.run_bounded("analyze", wait)
+        };
+        let analyze = self.tool_name("analyze");
+        let again = self.tool_name(name);
+        match reply {
+            Err(e) => Some(Value::object(vec![
+                ("status".into(), Value::String("error".into())),
+                ("summary".into(), Value::String(format!("Chisel had no snapshot of this project and the first {analyze} failed: {e}. Fix that, then call {analyze}."))),
+                ("message".into(), Value::String(e)),
+            ])),
+            Ok(v) => match v.get("status").and_then(|s| s.as_str()) {
+                Some("queued" | "running") => {
+                    let id = v.get("job_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                    let pct = v.get("progress_pct").and_then(|p| p.as_i64()).unwrap_or(0);
+                    let job_status = self.tool_name("job_status");
+                    Some(Value::object(vec![
+                        ("status".into(), Value::String("building".into())),
+                        ("summary".into(), Value::String(format!("Chisel is analysing this project for the first time (job {id}, {pct}% after {} s); nothing is indexed yet, so there is no answer. Call {job_status} with job_id {id} (it waits until the job ends), then {again} again.", begun.elapsed().as_secs()))),
+                        ("job_id".into(), Value::String(id)),
+                        ("kind".into(), Value::String("analyze".into())),
+                        ("progress_pct".into(), Value::Int(pct)),
+                    ]))
+                }
+                Some("error" | "git_error" | "failed" | "cancelled") => Some(v),
+                _ => {
+                    self.first_analyzed = Some(format!("Chisel had no snapshot of this project, so this call analysed it first ({}, {} s).", result_counts(&v), begun.elapsed().as_secs()));
+                    None
+                }
+            },
+        }
+    }
+
     pub fn dispatch(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        self.first_analyzed = None;
+        if let Some(reply) = self.first_use(name, args) {
+            return Ok(reply);
+        }
+        let reply = self.dispatch_routed(name, args)?;
+        Ok(match self.first_analyzed.take() {
+            Some(line) => {
+                let mut value = match reply {
+                    Value::Array(items) => {
+                        Value::object(vec![("items".into(), Value::Array(items))])
+                    }
+                    other => other,
+                };
+                if value.as_object().is_some() {
+                    value.insert("analyzed_first", Value::String(line));
+                }
+                value
+            }
+            None => reply,
+        })
+    }
+
+    fn dispatch_routed(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match self.overlay_target(name, args) {
             Err(reply) => return Ok(reply),
             Ok(Some(worktree)) => return self.dispatch_overlay(name, args, worktree),
@@ -2860,8 +2990,8 @@ impl Engine {
             "analyze" | "update"
                 if self.call_budget.is_some() && !self.inline_jobs && self.shards.is_empty() =>
             {
-                let budget = self.call_budget.unwrap_or_default();
-                self.run_bounded(name, budget)
+                let wait = wait_seconds(args).unwrap_or(self.call_budget.unwrap_or_default());
+                self.run_bounded(name, wait)
             }
             "analyze" => {
                 let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2925,7 +3055,15 @@ impl Engine {
                 let duration = args.get("duration_ms").and_then(|v| v.as_f64());
                 let message = args.get("message").and_then(|v| v.as_str());
                 let platform = args.get("platform").and_then(|v| v.as_str());
-                self.record_result_with(id, passed, duration, message, platform)
+                // Tests run in a worktree: name that checkout's HEAD and tree (validated as an
+                // overlay would be); the result itself goes to this project's snapshot.
+                self.result_root = match self.overlay_target("stats", args) {
+                    Err(reply) => return Ok(reply),
+                    Ok(root) => root,
+                };
+                let recorded = self.record_result_with(id, passed, duration, message, platform);
+                self.result_root = None;
+                recorded
             }
             "impact" => {
                 let files: Vec<String> = args
@@ -2990,9 +3128,16 @@ impl Engine {
             }
             "job_status" => {
                 let id = args.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
-                match self.call_budget {
-                    Some(budget) if !self.inline_jobs => Ok(self.wait_job(id, budget)),
-                    _ => Ok(self.job_status_value(id)),
+                // Over MCP the default is to wait until the job ends: start it once, do not poll.
+                // CHISEL_MCP_WAIT_SECS, when set, caps it for a client with a short call timeout.
+                let default = if self.call_budget.is_some() && !self.inline_jobs {
+                    self.call_budget
+                } else {
+                    None
+                };
+                match wait_seconds(args).or(default) {
+                    Some(wait) => Ok(self.wait_job(id, wait)),
+                    None => Ok(self.job_status_value(id)),
                 }
             }
             "cancel_job" => {
@@ -3407,6 +3552,14 @@ impl Engine {
     }
 
     pub(super) fn simple_file_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        if name == "coupling" {
+            if let Some(branches) = live_branch_arg(args) {
+                return self.files_live_branches_share(branches);
+            }
+            if argument_missing(args, "file_path", "string") {
+                return Ok(missing_arg("coupling", "file_path (or branches)"));
+            }
+        }
         let file = args.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
         if !self.shards.is_empty() {
             let mut sub = self.open_shard(shard_owner(file, &self.shards))?;
@@ -3458,6 +3611,129 @@ impl Engine {
             )),
             _ => Err("unreachable".into()),
         }
+    }
+
+    /// `coupling` with `branches`: the files two or more live branches change, each since its
+    /// merge-base with main (or master). Live branches are the local branches other than main
+    /// and master, or the ones named; a branch checked out in a worktree counts that worktree's
+    /// uncommitted changes too. These are the files that conflict at every merge.
+    pub(super) fn files_live_branches_share(
+        &self,
+        named: Option<Vec<String>>,
+    ) -> Result<Value, String> {
+        let git = self.git.fork();
+        let base = ["main", "master"]
+            .into_iter()
+            .find(|b| git.branch_exists(&format!("refs/heads/{b}")))
+            .ok_or("branches needs a main or master branch to measure from")?;
+        let mut checked_out: HashMap<String, PathBuf> = HashMap::new();
+        let mut current: Option<PathBuf> = None;
+        for line in git
+            .run_args(&["worktree".into(), "list".into(), "--porcelain".into()])
+            .unwrap_or_default()
+            .lines()
+        {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                current = Some(PathBuf::from(path.trim()));
+            } else if let (Some(branch), Some(path)) =
+                (line.strip_prefix("branch refs/heads/"), current.as_ref())
+            {
+                if fs::canonicalize(path).ok() != fs::canonicalize(&self.project_dir).ok() {
+                    checked_out.insert(branch.trim().to_string(), path.clone());
+                }
+            }
+        }
+        let branches: Vec<String> = match named {
+            Some(list) => list,
+            None => git
+                .run_args(&[
+                    "for-each-ref".into(),
+                    "--format=%(refname:short)".into(),
+                    "refs/heads".into(),
+                ])
+                .map_err(|e| e.to_string())?
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|b| !b.is_empty() && b != "main" && b != "master")
+                .collect(),
+        };
+        let mut by_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut live = 0i64;
+        let mut unknown = Vec::new();
+        for branch in &branches {
+            if branch.starts_with('-') || !git.branch_exists(&format!("refs/heads/{branch}")) {
+                unknown.push(Value::String(branch.clone()));
+                continue;
+            }
+            let Ok(fork) = git.run_args(&[
+                "merge-base".into(),
+                "--end-of-options".into(),
+                base.into(),
+                format!("refs/heads/{branch}"),
+            ]) else {
+                continue;
+            };
+            let fork = fork.trim().to_string();
+            let mut files: BTreeSet<String> = git
+                .run_args(&[
+                    "diff".into(),
+                    "--name-only".into(),
+                    "--no-renames".into(),
+                    fork.clone(),
+                    format!("refs/heads/{branch}"),
+                    "--".into(),
+                ])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if let Some(path) = checked_out.get(branch) {
+                let out = std::process::Command::new("git")
+                    .args(["diff", "--name-only", "--no-renames", "HEAD", "--"])
+                    .current_dir(path)
+                    .output();
+                if let Ok(out) = out {
+                    files.extend(
+                        String::from_utf8_lossy(&out.stdout)
+                            .lines()
+                            .map(|l| l.trim().to_string())
+                            .filter(|l| !l.is_empty()),
+                    );
+                }
+            }
+            if files.is_empty() {
+                continue;
+            }
+            live += 1;
+            for file in files {
+                by_file.entry(file).or_default().push(branch.clone());
+            }
+        }
+        let mut shared: Vec<(String, Vec<String>)> =
+            by_file.into_iter().filter(|(_, b)| b.len() >= 2).collect();
+        shared.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        let rows: Vec<Value> = shared
+            .into_iter()
+            .map(|(file, branches)| {
+                Value::object(vec![
+                    ("file_path".into(), Value::String(file)),
+                    (
+                        "branches".into(),
+                        Value::Array(branches.into_iter().map(Value::String).collect()),
+                    ),
+                ])
+            })
+            .collect();
+        let mut out = vec![
+            ("base".into(), Value::String(base.to_string())),
+            ("live_branches".into(), Value::Int(live)),
+            ("files".into(), Value::Array(rows)),
+        ];
+        if !unknown.is_empty() {
+            out.push(("unknown_branches".into(), Value::Array(unknown)));
+        }
+        Ok(Value::object(out))
     }
 
     pub(super) fn history_rows(&self, file: &str) -> Vec<Value> {

@@ -65,7 +65,9 @@ fn session_in(dir: &std::path::Path, vars: &[(&str, &str)], requests: &[&str]) -
 /// `capabilities.tools.listChanged` against 0.18.0; 0.20.0 adds the `issues` group's tools.
 /// 0.23.0: `since` and `worktree_root` arguments, and descriptions that say when to call.
 /// 0.24.0: `auto_update_limit`, record_result's `message` and `platform`, stats' result lists.
-/// Next release: `project_dir` on five tools; analyze and job_status say a call waits at most 25 s.
+/// 0.25.0: `project_dir` on five tools; analyze and job_status say a call waits at most 25 s.
+/// 0.26.0: instructions lead with diff_impact; `waitSeconds`, `readOnlyHint` annotations,
+/// `worktree_root` on record_result, `branches` on coupling, job and result descriptions.
 fn release_output() -> Vec<String> {
     include_str!("fixtures/mcp/default.jsonl")
         .lines()
@@ -232,10 +234,12 @@ fn core_cannot_be_disabled() {
         "suggest_tests",
         "record_result",
         "stats",
+        "job_status",
+        "cancel_job",
     ] {
         assert!(got.iter().any(|n| n == core), "{core} missing: {got:?}");
     }
-    assert_eq!(got.len(), 7 + 6);
+    assert_eq!(got.len(), 9 + 6);
 }
 
 fn project_with(agents_md: &str) -> PathBuf {

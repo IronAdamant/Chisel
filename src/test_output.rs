@@ -21,6 +21,8 @@ pub struct Outcome {
     pub excerpt: String,
     /// go test: the package path.
     pub package: Option<String>,
+    /// A test id already resolved (`record_result` names the test itself).
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -607,6 +609,7 @@ fn jest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
                 location: js_location(block, project),
                 excerpt: excerpt(block),
                 package: None,
+                id: None,
             };
             match out
                 .outcomes
@@ -682,6 +685,7 @@ fn jest_json(text: &str, project: Option<&Path>, out: &mut Parsed) {
                 location: js_location(&block, project),
                 excerpt: excerpt(&block),
                 package: None,
+                id: None,
             });
         }
     }
@@ -723,6 +727,7 @@ fn vitest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
                 location: js_location(block, project),
                 excerpt: excerpt(block),
                 package: None,
+                id: None,
             });
             i = end;
             continue;
@@ -784,6 +789,7 @@ fn go(lines: &[&str], out: &mut Parsed) {
                     excerpt(&block)
                 },
                 package: None,
+                id: None,
             });
             run_buf.clear();
             i = k;
@@ -870,6 +876,7 @@ fn go_json(text: &str, out: &mut Parsed) {
                         excerpt(&refs)
                     },
                     package: Some(pkg),
+                    id: None,
                 });
             }
             ("pass", None) => {
@@ -958,6 +965,7 @@ fn node(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
                         excerpt(&yaml)
                     },
                     package: None,
+                    id: None,
                 });
             }
             i = k.max(i + 1);

@@ -143,6 +143,13 @@ impl Engine {
                     thread::sleep(Duration::from_millis(n));
                 }
             }
+            // Past the time limit the job's thread reports it failed; it is not a cancel.
+            if job_over_time(&id) {
+                return Ok(Value::object(vec![(
+                    "status".into(),
+                    Value::String("cancelled".into()),
+                )]));
+            }
             if job_should_stop(&id, self.store.dir()) {
                 self.note_job(&id, "cancelled", 0);
                 return Ok(Value::object(vec![(
@@ -170,11 +177,23 @@ impl Engine {
         for (index, rel) in files.iter().enumerate() {
             if let Some(id) = self.active_job.clone() {
                 let pct = ((index as i64) * 100 / (files.len() as i64).max(1)).min(99);
-                self.note_job(&id, "running", pct);
+                // Progress lives in memory (job_status reads it); the snapshot is written only when
+                // the state changes, not once per file.
+                if index == 0 {
+                    self.note_job(&id, "running", pct);
+                } else {
+                    set_job(&id, "running", pct);
+                }
                 if let Ok(ms) = std::env::var("CHISEL_JOB_PACE_MS") {
                     if let Ok(n) = ms.parse::<u64>() {
                         thread::sleep(Duration::from_millis(n));
                     }
+                }
+                if job_over_time(&id) {
+                    return Ok(Value::object(vec![(
+                        "status".into(),
+                        Value::String("cancelled".into()),
+                    )]));
                 }
                 if job_should_stop(&id, self.store.dir()) {
                     self.note_job(&id, "cancelled", pct);
@@ -458,8 +477,10 @@ impl Engine {
                 "active_file_locks".into(),
                 Value::Int(self.store.array_len("file_locks") as i64),
             ),
-            ("hint".into(), Value::String(analyze_hint(test_files))),
         ];
+        if let Some(hint) = analyze_hint(test_files) {
+            summary.push(("hint".into(), Value::String(hint)));
+        }
         if files_scanned > 2000 {
             summary.push(("unit_churn_skipped".into(), Value::Bool(true)));
         }
@@ -585,13 +606,6 @@ impl Engine {
                 (
                     "active_file_locks".into(),
                     Value::Int(self.active_locks().len() as i64),
-                ),
-                (
-                    "hint".into(),
-                    Value::String(
-                        "For large repos, use start_job with kind='update' to avoid MCP timeouts."
-                            .into(),
-                    ),
                 ),
             ]));
         }
@@ -1062,13 +1076,6 @@ impl Engine {
             (
                 "active_file_locks".into(),
                 Value::Int(self.active_locks().len() as i64),
-            ),
-            (
-                "hint".into(),
-                Value::String(
-                    "For large repos, use start_job with kind='update' to avoid MCP timeouts."
-                        .into(),
-                ),
             ),
         ];
         if skip_unit {
@@ -1564,17 +1571,18 @@ impl Engine {
     /// The working tree the tests ran against (`git::worktree_tree`), the snapshot folder left
     /// out. `None` outside git, on an unborn branch, or when git fails.
     pub(crate) fn tested_tree(&self) -> Option<git::WorkTree> {
+        let root = self
+            .result_root
+            .clone()
+            .unwrap_or_else(|| self.project_dir.clone());
         let mut exclude = vec![".chisel".to_string()];
         let dir = self.store.dir();
         let rel = dir
-            .strip_prefix(&self.project_dir)
+            .strip_prefix(&root)
             .ok()
             .map(|p| p.to_path_buf())
             .or_else(|| {
-                let (d, p) = (
-                    dir.canonicalize().ok()?,
-                    self.project_dir.canonicalize().ok()?,
-                );
+                let (d, p) = (dir.canonicalize().ok()?, root.canonicalize().ok()?);
                 d.strip_prefix(p).ok().map(|r| r.to_path_buf())
             });
         if let Some(rel) = rel
@@ -1583,7 +1591,7 @@ impl Engine {
         {
             exclude.push(rel);
         }
-        git::worktree_tree(&self.project_dir, &exclude)
+        git::worktree_tree(&root, &exclude)
     }
 
     pub fn record_result(&mut self, test_id: &str, passed: bool) -> Result<Value, String> {
@@ -1609,11 +1617,10 @@ impl Engine {
             .filter(|p| !p.is_empty())
             .map(|p| p.to_ascii_lowercase())
             .unwrap_or_else(|| std::env::consts::OS.to_string());
-        let head = if passed {
-            git::head_commit_fast(&self.project_dir).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let head = git::head_commit_fast(self.result_root.as_deref().unwrap_or(&self.project_dir))
+            .unwrap_or_default();
+        // The tree the test ran against, for a failure too: diff_impact then knows which tests
+        // have a result on this exact tree.
         let tree = if head.is_empty() {
             None
         } else {
@@ -1636,12 +1643,19 @@ impl Engine {
                 message,
                 Some(&platform),
             );
+            if let (Some(t), Some(Value::Array(rows))) =
+                (tree.as_ref(), doc.get_mut("test_results"))
+            {
+                if let Some(last) = rows.last_mut() {
+                    last.insert("tree", Value::String(t.tree.clone()));
+                }
+            }
             if passed && !head.is_empty() {
                 note_pass(doc, &stored, &head, now, tree.as_ref());
             }
         })?;
         let mut out = vec![
-            ("test_id".into(), Value::String(stored)),
+            ("test_id".into(), Value::String(stored.clone())),
             ("passed".into(), Value::Bool(passed)),
             ("recorded".into(), Value::Bool(true)),
             ("platform".into(), Value::String(platform)),
@@ -1649,7 +1663,87 @@ impl Engine {
         if streak > 0 {
             out.push(("first_failure_after".into(), Value::Int(streak as i64)));
         }
+        if let Some(tree) = &tree {
+            out.push(("tree".into(), Value::String(tree.tree.clone())));
+            out.push(("dirty".into(), Value::Bool(tree.dirty)));
+        }
+        // A failure opens (or counts on) an issue; a pass closes the test's open issue.
+        if let Ok(line) = self.note_issue(&stored, passed, message.unwrap_or("")) {
+            out.extend(line);
+        }
+        out.push(("evidence".into(), Value::String(evidence_pointer(&stored))));
         Ok(Value::object(out))
+    }
+
+    /// The issue side of one recorded result, as the capture hook does it for a whole run:
+    /// a failure opens an issue (with suspects) or counts on the open one, a pass closes the
+    /// test's open issue. Returns the reply fields (`issue`, `issue_status`).
+    fn note_issue(
+        &mut self,
+        test_id: &str,
+        passed: bool,
+        message: &str,
+    ) -> Result<Vec<(crate::json::SharedStr, Value)>, String> {
+        let has_open = self.store.rows("issues").iter().any(|i| {
+            i.get("test").and_then(|v| v.as_str()) == Some(test_id)
+                && i.get("status").and_then(|v| v.as_str()) == Some("open")
+        });
+        if passed && !has_open {
+            return Ok(Vec::new());
+        }
+        let (file, name) = test_id
+            .rsplit_once(':')
+            .map(|(f, n)| (Some(f.to_string()), n.to_string()))
+            .unwrap_or((None, test_id.to_string()));
+        let parsed = crate::test_output::Parsed {
+            outcomes: vec![crate::test_output::Outcome {
+                file,
+                name,
+                passed,
+                message: if passed {
+                    String::new()
+                } else if message.trim().is_empty() {
+                    "failed (record_result gave no message)".to_string()
+                } else {
+                    message.to_string()
+                },
+                id: Some(test_id.to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let summary = self.capture(&parsed, "record_result", false)?;
+        let mut out = Vec::new();
+        let pick = |lines: &[String]| {
+            lines
+                .iter()
+                .find_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
+        };
+        if let Some(id) = pick(&summary.new) {
+            out.push(("issue".into(), Value::String(id)));
+            out.push(("issue_status".into(), Value::String("opened".into())));
+        } else if let Some(id) = pick(&summary.reopened) {
+            out.push(("issue".into(), Value::String(id)));
+            out.push(("issue_status".into(), Value::String("reopened".into())));
+        } else if let Some(id) = pick(&summary.fixed) {
+            out.push(("issue".into(), Value::String(id)));
+            out.push(("issue_status".into(), Value::String("closed".into())));
+        } else if !passed {
+            let open = self
+                .store
+                .rows("issues")
+                .iter()
+                .find(|i| {
+                    i.get("test").and_then(|v| v.as_str()) == Some(test_id)
+                        && i.get("status").and_then(|v| v.as_str()) == Some("open")
+                })
+                .and_then(|i| i.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()));
+            if let Some(id) = open {
+                out.push(("issue".into(), Value::String(id)));
+                out.push(("issue_status".into(), Value::String("open".into())));
+            }
+        }
+        Ok(out)
     }
 
     pub fn record_results_batch(&mut self, rows: &[(String, bool)]) -> Result<Value, String> {
@@ -2022,13 +2116,6 @@ impl Engine {
         Ok(Value::object(vec![
             ("code_files_scanned".into(), Value::Int(scanned)),
             ("shards".into(), Value::Int(shards.len() as i64)),
-            (
-                "hint".into(),
-                Value::String(
-                    "For large repos, use start_job with kind='analyze' to avoid MCP timeouts."
-                        .into(),
-                ),
-            ),
         ]))
     }
 
@@ -2091,13 +2178,6 @@ impl Engine {
             ("files_updated".into(), Value::Int(updated)),
             ("new_commits".into(), Value::Int(commits)),
             ("edge_rebuild_skipped".into(), Value::Bool(skipped)),
-            (
-                "hint".into(),
-                Value::String(
-                    "For large repos, use start_job with kind='update' to avoid MCP timeouts."
-                        .into(),
-                ),
-            ),
         ]))
     }
 
@@ -2143,6 +2223,7 @@ impl Engine {
                 directory: self.directory.clone(),
                 result: None,
                 error: None,
+                started: std::time::Instant::now(),
             });
             id
         };
@@ -2152,6 +2233,7 @@ impl Engine {
             ("kind".into(), Value::String(kind.to_string())),
             ("progress_pct".into(), Value::Int(0)),
             ("cancel".into(), Value::Bool(false)),
+            ("started_at".into(), Value::Float(now_secs())),
         ]));
         self.store.save()?;
         let id_thread = id.clone();
@@ -2189,6 +2271,12 @@ impl Engine {
             } else {
                 engine.analyze()
             };
+            if job_over_time(&id_thread) {
+                let limit = job_time_limit().as_secs();
+                set_job_outcome(&id_thread, None, Some(format!("stopped at the job time limit ({limit} s, CHISEL_JOB_TIME_LIMIT_SECS); raise it, or analyze one folder with directory")));
+                engine.note_job(&id_thread, "failed", 0);
+                return;
+            }
             match result {
                 Ok(value) => {
                     let status = value
@@ -2217,43 +2305,98 @@ impl Engine {
         ]))
     }
 
+    /// One job's answer: top-level `status` (`queued`, `running`, `completed`, `failed`,
+    /// `cancelled`, `not_found`) and `summary`, one line; a failure names its cause and the next
+    /// call. `completed` carries the job's reply in `result`, `failed` its `error`.
     pub fn job_status_value(&mut self, id: &str) -> Value {
-        if let Ok(jobs) = job_lock().lock() {
-            if let Some(job) = jobs.iter().find(|j| j.id == id) {
-                let mut pairs = vec![
-                    ("job_id".into(), Value::String(job.id.clone())),
-                    ("status".into(), Value::String(job.status.clone())),
-                    ("kind".into(), Value::String(job.kind.clone())),
-                    ("progress_pct".into(), Value::Int(job.progress)),
-                ];
-                if let Some(result) = &job.result {
-                    pairs.push(("result".into(), result.clone()));
+        let live = job_lock().lock().ok().and_then(|jobs| {
+            jobs.iter().find(|j| j.id == id).map(|j| {
+                (
+                    j.status.clone(),
+                    j.kind.clone(),
+                    j.progress,
+                    j.result.clone(),
+                    j.error.clone(),
+                    j.started.elapsed().as_secs(),
+                )
+            })
+        });
+        let (status, kind, pct, result, error, secs) = match live {
+            Some(found) => found,
+            None => {
+                self.store.reload().ok();
+                let row = self
+                    .store
+                    .array("jobs")
+                    .into_iter()
+                    .find(|row| row.get("job_id").and_then(|v| v.as_str()) == Some(id));
+                match row {
+                    Some(row) => (
+                        row.get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("running")
+                            .to_string(),
+                        row.get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("analyze")
+                            .to_string(),
+                        row.get("progress_pct")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0),
+                        None,
+                        None,
+                        0,
+                    ),
+                    None => {
+                        return Value::object(vec![
+                            ("status".into(), Value::String("not_found".into())),
+                            ("job_id".into(), Value::String(id.into())),
+                            ("summary".into(), Value::String(format!("No job {id} in this server or its snapshot. A job lives as long as the process that started it; call analyze to run it again."))),
+                        ]);
+                    }
                 }
-                if let Some(error) = &job.error {
-                    pairs.push(("error".into(), Value::String(error.clone())));
-                }
-                return Value::object(pairs);
             }
-        }
-        self.store.reload().ok();
-        for row in self.store.array("jobs") {
-            if row.get("job_id").and_then(|v| v.as_str()) == Some(id) {
-                return row;
-            }
-        }
-        Value::object(vec![
-            ("status".into(), Value::String("error".into())),
-            (
-                "message".into(),
-                Value::String(format!("unknown job: {id}")),
-            ),
+        };
+        // A stop asked for and not yet observed is still running.
+        let cancel_requested = status == "cancel_requested";
+        let status = if cancel_requested {
+            "running".to_string()
+        } else {
+            status
+        };
+        let summary = match status.as_str() {
+            "queued" => format!("{kind} job {id} is queued."),
+            "running" => format!("{kind} job {id} is running ({pct}%, {secs} s so far)."),
+            "completed" => match &result {
+                Some(r) => format!("{kind} completed: {}.", result_counts(r)),
+                None => format!("{kind} job {id} completed."),
+            },
+            "failed" => format!("{kind} failed: {}. Call {kind} again once that is fixed.", error.as_deref().unwrap_or("no cause recorded")),
+            "cancelled" => format!("{kind} job {id} was cancelled; the snapshot is as it was before it. Call {kind} to run it again."),
+            other => format!("{kind} job {id}: {other}."),
+        };
+        let mut pairs = vec![
+            ("status".into(), Value::String(status)),
+            ("summary".into(), Value::String(summary)),
             ("job_id".into(), Value::String(id.into())),
-        ])
+            ("kind".into(), Value::String(kind)),
+            ("progress_pct".into(), Value::Int(pct)),
+        ];
+        if cancel_requested {
+            pairs.push(("cancel_requested".into(), Value::Bool(true)));
+        }
+        if let Some(result) = result {
+            pairs.push(("result".into(), result));
+        }
+        if let Some(error) = error {
+            pairs.push(("error".into(), Value::String(error)));
+        }
+        Value::object(pairs)
     }
 
-    /// `job_status`, after waiting up to `budget` for the job to leave `queued`/`running`.
-    pub fn wait_job(&mut self, id: &str, budget: Duration) -> Value {
-        let deadline = std::time::Instant::now() + budget;
+    /// `job_status`, after waiting up to `wait` for the job to leave `queued`/`running`.
+    pub fn wait_job(&mut self, id: &str, wait: Duration) -> Value {
+        let deadline = std::time::Instant::now() + wait;
         loop {
             let status = self.job_status_value(id);
             let busy = matches!(
@@ -2267,10 +2410,10 @@ impl Engine {
         }
     }
 
-    /// `analyze` or `update` under a call budget: run as a job, wait up to `budget`, and return
-    /// its reply, or `auto_queued` with the `job_id` while it still runs. A job already running
-    /// on this snapshot is waited for instead of starting another.
-    pub(super) fn run_bounded(&mut self, kind: &str, budget: Duration) -> Result<Value, String> {
+    /// `analyze` or `update` over MCP: run as a job, wait up to `wait` (by default until it
+    /// ends), and return its reply; still running then, `status: "running"` with the `job_id`.
+    /// A job already running on this snapshot is waited for instead of starting another.
+    pub(super) fn run_bounded(&mut self, kind: &str, wait: Duration) -> Result<Value, String> {
         let begun = std::time::Instant::now();
         let started = self.start_job(kind)?;
         let Some(id) = started
@@ -2281,7 +2424,7 @@ impl Engine {
             return Ok(started);
         };
         let other = started.get("status").and_then(|v| v.as_str()) == Some("error");
-        let status = self.wait_job(&id, budget);
+        let status = self.wait_job(&id, wait);
         match status.get("status").and_then(|v| v.as_str()) {
             Some("completed") if !other => {
                 // The job wrote the snapshot from its own engine: read it here too.
@@ -2293,29 +2436,33 @@ impl Engine {
                 .and_then(|v| v.as_str())
                 .unwrap_or("job failed")
                 .to_string()),
-            Some("queued" | "running") => {
-                let secs = budget.as_secs();
+            Some(state @ ("queued" | "running")) => {
                 let job_kind = status
                     .get("kind")
                     .and_then(|v| v.as_str())
                     .unwrap_or(kind)
                     .to_string();
-                let message = if other {
-                    format!("A {job_kind} job ({id}) was already running and is still indexing after {secs} s.")
+                let pct = status
+                    .get("progress_pct")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let secs = begun.elapsed().as_secs();
+                let job_status = self.tool_name("job_status");
+                let summary = if other {
+                    format!("A {job_kind} job ({id}) was already running and is at {pct}% after {secs} s more. Call {job_status} with job_id {id}: it waits until the job ends and returns the result.")
                 } else {
-                    format!("Still indexing after {secs} s: {kind} goes on in the background as job {id}.")
+                    format!("{kind} is still running after {secs} s ({pct}%) as job {id}. Call {job_status} with job_id {id}: it waits until the job ends and returns the result.")
                 };
                 Ok(Value::object(vec![
-                    ("status".into(), Value::String("auto_queued".into())),
+                    ("status".into(), Value::String(state.into())),
+                    ("summary".into(), Value::String(summary)),
                     ("job_id".into(), Value::String(id.clone())),
                     ("kind".into(), Value::String(job_kind)),
-                    ("progress_pct".into(), status.get("progress_pct").cloned().unwrap_or(Value::Int(0))),
-                    ("message".into(), Value::String(message)),
-                    ("hint".into(), Value::String(format!("Call job_status with job_id {id}; it waits up to {secs} s for the result. Other tools answer from the snapshot as it is meanwhile."))),
+                    ("progress_pct".into(), Value::Int(pct)),
                 ]))
             }
             // Another job finished (or was cancelled) while this call waited: do this one now.
-            _ if other => self.run_bounded(kind, budget.saturating_sub(begun.elapsed())),
+            _ if other => self.run_bounded(kind, wait.saturating_sub(begun.elapsed())),
             _ => Ok(status),
         }
     }

@@ -597,6 +597,7 @@ fn exit_codes_say_answered_error_or_usage() {
     git(&empty, &["add", "-A"]);
     git(&empty, &["commit", "-q", "-m", "one"]);
     let (code, out, _) = run(&empty, &["--json", "diff-impact"], false);
+    // Never analysed: the first read analyses, then answers (0.26.0); nothing changed here.
     assert_eq!(
         (
             code,
@@ -605,9 +606,10 @@ fn exit_codes_say_answered_error_or_usage() {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
         ),
-        (0, Some("no_data".to_string())),
+        (0, Some("no_changes".to_string())),
         "{out}"
     );
+    assert!(out.contains("analyzed_first"), "{out}");
     // Errors exit 1.
     let plain = scratch("plain");
     fs::write(plain.join("a.py"), "def f():\n    return 1\n").unwrap();

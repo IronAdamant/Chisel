@@ -198,7 +198,7 @@ fn route(method: &str, path: &str, body: &[u8], engine: &Arc<Mutex<Engine>>) -> 
                 if tool == "suggest_tests" {
                     let file = args.get("file_path").and_then(|v| v.as_str());
                     if let Some(warning) =
-                        crate::next_steps::eval_warning(eng.project_dir.as_path(), file)
+                        crate::next_steps::eval_warning(eng.project_dir.as_path(), file, true)
                     {
                         steps.push(warning);
                     }
@@ -330,7 +330,7 @@ mod tests {
         let (status, payload) = route("POST", "/call", known, &engine);
         let text = json::to_string(&payload).unwrap();
         assert_eq!(status, 200, "{text}");
-        assert!(text.contains("unknown job"), "{text}");
+        assert!(text.contains("not_found"), "{text}");
         let unknown = br#"{"tool":"no_such_tool","arguments":{}}"#;
         let (status, _) = route("POST", "/call", unknown, &engine);
         assert_eq!(status, 404);

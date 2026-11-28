@@ -200,6 +200,9 @@ impl Engine {
         ids: &BTreeSet<String>,
         crates: &std::cell::OnceCell<BTreeSet<String>>,
     ) -> String {
+        if let Some(id) = &o.id {
+            return id.clone();
+        }
         let base = o.name.rsplit("::").next().unwrap_or(&o.name);
         let base = base.split('[').next().unwrap_or(base).trim();
         let derived = || match o.package {
@@ -815,6 +818,14 @@ impl Engine {
             .filter(|(_, n)| *n > 0)
             .collect();
         let head = git::head_commit_fast(&self.project_dir).unwrap_or_default();
+        // The tree the run saw: a pass names it, a failure keeps it on its issue, and a pass on
+        // the tree an issue last failed on is a flaky test, not a fix.
+        let tree = if (passing.is_empty() && failing.is_empty()) || head.is_empty() {
+            None
+        } else {
+            self.tested_tree()
+        };
+        let tree_id = tree.as_ref().map(|t| t.tree.clone()).unwrap_or_default();
         let mut issues = self.store.array("issues");
         let runner = parsed.runners.first().copied().unwrap_or("");
 
@@ -915,6 +926,12 @@ impl Engine {
             .unwrap_or(0);
         for (k, commit, files) in closing {
             let issue = &mut issues[k];
+            // Failed, then passed with no change to the code: seen failing, kept in view.
+            let same_tree = !tree_id.is_empty()
+                && issue.get("last_tree").and_then(|v| v.as_str()) == Some(tree_id.as_str());
+            if same_tree || commit.starts_with("none") {
+                issue.insert("flaky", Value::Bool(true));
+            }
             issue.insert("status", Value::String("closed".into()));
             issue.insert(
                 "fixed",
@@ -938,6 +955,9 @@ impl Engine {
                 );
                 issue.insert("last_at", Value::Float(now));
                 issue.insert("last_commit", Value::String(head.clone()));
+                if !tree_id.is_empty() {
+                    issue.insert("last_tree", Value::String(tree_id.clone()));
+                }
                 if let Some(n) = streaks.get(id) {
                     issue.insert("passes_before", Value::Int(*n as i64));
                 }
@@ -993,6 +1013,9 @@ impl Engine {
                 ("excerpt".into(), Value::String(o.excerpt.clone())),
                 ("dirty_at_failure".into(), Value::Array(dirty_now.clone())),
             ]);
+            if !tree_id.is_empty() {
+                row.push(("last_tree".into(), Value::String(tree_id.clone())));
+            }
             issues.push(Value::object(row));
         }
         // Keep every open issue and the newest closed ones.
@@ -1007,11 +1030,6 @@ impl Engine {
                 }
             });
         }
-        let tree = if passing.is_empty() || head.is_empty() {
-            None
-        } else {
-            self.tested_tree()
-        };
         let doc = &mut self.store.doc;
         if record {
             prune_old_results(doc, now);
@@ -1115,6 +1133,43 @@ impl Engine {
         if total > limit {
             out.push(("truncated".into(), Value::Bool(true)));
             out.push(("total".into(), Value::Int(total as i64)));
+        }
+        // Tests seen failing that then passed with no code change (last 7 days, or `since`):
+        // closed, but the failure happened and is not lost.
+        if !all {
+            let window = cutoff.unwrap_or(now - 7.0 * 86400.0);
+            let mut flaky: Vec<&Value> = issues
+                .iter()
+                .filter(|i| {
+                    s(i, "status") == "closed"
+                        && i.get("flaky").and_then(|v| v.as_bool()) == Some(true)
+                        && f(i, "last_at") >= window
+                })
+                .collect();
+            flaky.sort_by(|a, b| {
+                f(b, "last_at")
+                    .partial_cmp(&f(a, "last_at"))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if !flaky.is_empty() {
+                let rows: Vec<Value> = flaky
+                    .iter()
+                    .take(10)
+                    .map(|i| {
+                        Value::object(vec![
+                            ("id".into(), Value::String(s(i, "id"))),
+                            ("test".into(), Value::String(s(i, "test"))),
+                            ("error".into(), Value::String(short(&s(i, "error"), 60))),
+                            (
+                                "n".into(),
+                                Value::Int(i.get("count").and_then(|v| v.as_i64()).unwrap_or(1)),
+                            ),
+                            ("age".into(), Value::String(age(now, f(i, "last_at")))),
+                        ])
+                    })
+                    .collect();
+                out.push(("flaky".into(), Value::Array(rows)));
+            }
         }
         Ok(Value::object(out))
     }
