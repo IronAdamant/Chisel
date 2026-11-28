@@ -53,6 +53,6 @@ Git is a subprocess. Locks are advisory records. They do not lock source files.
 
 ## Status
 
-`no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `error`, `unsupported`, `auto_queued`. `no_data` and `stale_db` exit 0. `error` and `git_error` exit 1. Usage errors exit 2.
+`no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `error`, `unsupported`, `auto_queued` (HTTP only), `building`; jobs answer `queued`, `running`, `completed`, `failed`, `cancelled`, `not_found`. `no_data` and `stale_db` exit 0. `error` and `git_error` exit 1. Usage errors exit 2.
 
 Do not pip-install this project. Do not store analysis in SQLite. Do not add a crates.io dependency.

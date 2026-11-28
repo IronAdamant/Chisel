@@ -30,13 +30,14 @@ Always pass `--json` on the CLI and branch on `status` before treating a payload
 
 | Status | What to do |
 |---|---|
-| `no_data` | `analyze` |
+| `no_data` | `analyze` ran and found no code here (a read tool analyses a new project itself) |
+| `building` | First analysis still running: `job_status` with `job_id`, then the same call again |
 | `stale_db` | `update`, or call again with `auto_update` true |
 | `no_changes` | Nothing in the diff to impact |
 | `no_edges` | No test edges yet. Check that test filenames match the discovery patterns |
 | `git_error` | Git failed. Read `error`, `cwd`, and `project_dir` |
 | `error` | Missing required argument or unknown shard. Read `message` |
-| `auto_queued` | Still indexing (MCP `analyze`/`update` past 25 s, or `force` analyze on more than 300 code files). Call `job_status` with the returned `job_id`; over MCP it waits for the result |
+| `running` | `analyze`/`update` with `waitSeconds` not done yet. Call `job_status` with `job_id` once: it waits until the job ends |
 | `unsupported` | That call is not available. Read `message` |
 
 `auto_update` runs inline only when at most 50 files changed (`auto_update_limit`) and no job is running. Otherwise the tool answers from the snapshot as it is, sets `auto_update_skip_reason` (`too_many_changed_files` or `background_job_running`) and `auto_update_job_id`: poll `job_status` with that id, then call again.
@@ -64,4 +65,4 @@ Always pass `--json` on the CLI and branch on `status` before treating a payload
 
 ## When a repo is large
 
-`start_job` with `kind` `analyze` or `update` returns `queued` and a real `job_id` before the work finishes. Poll `job_status`. `cancel_job` is observed between files. Do not wait on a synchronous `analyze` of a monorepo inside an MCP timeout.
+`start_job` with `kind` `analyze` or `update` returns `queued` and a real `job_id` before the work finishes. Call `job_status` once; it waits until the job ends (`waitSeconds: 0` reads progress). `cancel_job` is observed between files. Do not wait on a synchronous `analyze` of a monorepo inside an MCP timeout.
