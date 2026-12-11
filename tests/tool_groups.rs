@@ -68,6 +68,7 @@ fn session_in(dir: &std::path::Path, vars: &[(&str, &str)], requests: &[&str]) -
 /// 0.25.0: `project_dir` on five tools; analyze and job_status say a call waits at most 25 s.
 /// 0.26.0: instructions lead with diff_impact; `waitSeconds`, `readOnlyHint` annotations,
 /// `worktree_root` on record_result, `branches` on coupling, job and result descriptions.
+/// 0.27.0: read calls refresh a map behind HEAD (instructions, analyze, update, auto_update).
 fn release_output() -> Vec<String> {
     include_str!("fixtures/mcp/default.jsonl")
         .lines()

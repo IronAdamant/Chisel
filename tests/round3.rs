@@ -573,12 +573,19 @@ fn ready_reads_counters_and_says_what_to_do() {
     assert!(s(&fine, "summary").starts_with("4 code files,"), "{fine:?}");
     assert_eq!(s(&fine, "tool"), "chisel");
     assert_eq!(s(&fine, "version"), env!("CARGO_PKG_VERSION"));
-    // A new commit: stale, still answerable, update named.
+    // A new commit: still ready, the next read call refreshes it; nothing to fix (0.27.0).
     edit(&dir.join("src/geom.rs"), "x * 2.0", "x + x");
     git(&dir, &["commit", "-qam", "yaw"]);
-    let stale = ready(&env);
-    assert_eq!(s(&stale, "state"), "stale", "{stale:?}");
-    assert_eq!(s(&stale, "fix"), "chisel update");
+    let behind = ready(&env);
+    assert_eq!(s(&behind, "state"), "ready", "{behind:?}");
+    assert!(
+        behind.get("fix").is_some_and(|f| f.as_str().is_none()),
+        "{behind:?}"
+    );
+    assert!(
+        s(&behind, "summary").contains("1 commit behind, the next read call brings it up to date"),
+        "{behind:?}"
+    );
     // A snapshot that cannot be read is damaged.
     fs::write(store.join("store"), "not json").unwrap();
     let damaged = ready(&env);

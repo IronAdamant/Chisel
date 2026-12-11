@@ -903,7 +903,13 @@ fn one_new_commit_limits_blame_and_function_log() {
         "{text}"
     );
     let spawns = log.lock().unwrap().clone();
-    assert!(spawns.iter().any(|s| s.contains("--since=")), "{spawns:?}");
+    // 0.27.0: the commits since the analysed HEAD, by range (`--since` missed merged lanes).
+    assert!(
+        spawns
+            .iter()
+            .any(|s| s.contains("log") && s.contains("..") && !s.contains("--since=")),
+        "{spawns:?}"
+    );
     // Function history comes from one `git log -p` scoped to the touched file (or `-L` per function).
     let history = |s: &&String| s.contains("-L:") || s.contains("log -p");
     assert!(
@@ -3547,7 +3553,8 @@ fn update_lists_files_and_reads_new_commits_together() {
     let peak = Arc::new(AtomicUsize::new(0));
     let (now, max) = (Arc::clone(&inflight), Arc::clone(&peak));
     engine.set_git_runner(Arc::new(move |repo, args| {
-        let tracked = args.contains(&"ls-files") || args.iter().any(|a| a.starts_with("--since="));
+        let tracked = args.contains(&"ls-files")
+            || (args.first() == Some(&"log") && args.iter().any(|a| a.contains("..")));
         if tracked {
             max.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(40));

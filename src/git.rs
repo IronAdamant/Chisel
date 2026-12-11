@@ -120,6 +120,23 @@ impl GitAnalyzer {
         Ok(parse_log_output(&raw))
     }
 
+    /// How many commits `to` has that `from` has not; `None` when git cannot tell (a commit
+    /// that is gone, a shallow clone cut above it).
+    pub fn count_between(&self, from: &str, to: &str) -> Option<u64> {
+        guard_ref(from).ok()?;
+        guard_ref(to).ok()?;
+        self.run(&[
+            "rev-list",
+            "--count",
+            "--end-of-options",
+            &format!("{from}..{to}"),
+        ])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+    }
+
     pub fn current_branch(&self) -> Result<String, GitError> {
         Ok(self
             .run(&["rev-parse", "--abbrev-ref", "HEAD"])?
