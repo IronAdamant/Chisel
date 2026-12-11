@@ -807,6 +807,12 @@ fn emit(json_output: bool, command: &str, result: &Value) -> Result<(), String> 
         println!("{}", json::to_string_pretty(result).map_err(|e| e.message)?);
         return Ok(());
     }
+    // How old the map behind this answer is, before the answer.
+    for key in ["map_refreshed", "map_age"] {
+        if let Some(text) = result.get(key).and_then(|v| v.as_str()) {
+            println!("Map: {text}");
+        }
+    }
     if let Some(status) = result.get("status").and_then(|v| v.as_str()) {
         if matches!(
             status,

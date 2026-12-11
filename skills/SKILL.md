@@ -18,13 +18,15 @@ chisel --json diff-impact --since main    # committed work on a branch too
 chisel --json diff-impact --worktree /abs/path/to/worktree
 chisel --json suggest-tests src/calc.py
 chisel --json triage
-chisel --json update
+chisel --json update                      # rarely: read commands refresh the map after a commit
 chisel run -- pytest tests/
 ```
 
 Prefer MCP when `chisel-mcp` is connected (29 tools). The server speaks newline-delimited JSON and also Content-Length. HTTP `chisel serve` is `GET /health`, `GET /tools`, and `POST /call` only. It is not an MCP URL and it has no `/mcp` path.
 
 Always pass `--json` on the CLI and branch on `status` before treating a payload as a list. `no_data`, `stale_db`, and `no_changes` exit 0. `error` and `git_error` exit 1. Usage errors exit 2.
+
+A read after a commit refreshes the map first (`map_refreshed`). `map_age` in an answer means it came from a map behind HEAD (it says how far, and names the update job to wait for when one is catching up): run the job's wait, then ask again before trusting the test list.
 
 ## Status values
 

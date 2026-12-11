@@ -493,13 +493,39 @@ impl Engine {
             return self.update_all_shards();
         }
         extract::clear_extractor_warnings();
+        if self.active_job.is_some() {
+            if let Some(ms) = std::env::var("CHISEL_JOB_PACE_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                thread::sleep(Duration::from_millis(ms));
+            }
+        }
         let git = self.git.fork();
-        // The file list and the new commits are independent git calls; run them together.
+        // The file list and the new commits are independent git calls; run them together. The
+        // commits are `analysed..HEAD` (none when HEAD has not moved); a snapshot without a
+        // recorded head, or one whose commit git no longer has, reads by date instead.
         let since = store::meta_get(&self.store.doc, "last_commit_date");
+        let analysed = store::meta_get(&self.store.doc, "analyzed_head").filter(|h| !h.is_empty());
+        let head = self.head_now();
         let (files, logged) = thread::scope(|s| {
-            let log = s.spawn(|| git.parse_log_since(since.as_deref()).unwrap_or_default());
+            let log = s.spawn(|| match (&analysed, &head) {
+                (Some(a), Some(h)) if a == h => Vec::new(),
+                (Some(a), Some(h)) => git
+                    .parse_log_range(&format!("{a}..{h}"))
+                    .or_else(|_| git.parse_log_since(since.as_deref()))
+                    .unwrap_or_default(),
+                _ => git.parse_log_since(since.as_deref()).unwrap_or_default(),
+            });
             (self.scan_code_files(&git), log.join().unwrap_or_default())
         });
+        // The whole map now follows this HEAD; an update of one folder or file list does not.
+        let new_head = head
+            .filter(|h| analysed.as_deref() != Some(h.as_str()))
+            .filter(|_| self.directory.is_none() && self.only_files.is_none());
+        if let Some(h) = &new_head {
+            store::meta_set(&mut self.store.doc, "analyzed_head", h);
+        }
         let mut before: HashMap<String, (String, i64, i64, f64)> = HashMap::new();
         for row in self.store.rows("file_hashes") {
             let Some(path) = row.get("file_path").and_then(|v| v.as_str()) else {
@@ -594,7 +620,7 @@ impl Engine {
             .collect();
         if changed.is_empty() && new_commits.is_empty() && removed.is_empty() {
             let cleaned = self.cleanup_orphaned_results();
-            if cleaned > 0 || !restamp.is_empty() {
+            if cleaned > 0 || !restamp.is_empty() || new_head.is_some() {
                 self.store.save()?;
             }
             return Ok(Value::object(vec![

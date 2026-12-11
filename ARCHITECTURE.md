@@ -9,7 +9,7 @@ The crate exposes two binaries. `chisel` is `src/main.rs`. `chisel-mcp` is `src/
 1. `analyze` lists code files through git (or a walk when ignored files are included), extracts units, and writes one snapshot.
 2. Test files come from `looks_like_test` in `src/engine/mod.rs`. That is the only filename classifier. Rust files under a crate's `tests/` directory (the root crate's or a workspace member's, not `src/tests/`) are test files. Functions with a `#[test]`-family attribute are test units even inside a source file.
 3. Edges are calls and imports from those test units to code units. Rust calls are resolved to the definitions they can reach (`src/engine/resolve.rs`); each edge records the owner type it went through. `suggest-tests`, `diff-impact`, `test-gaps`, and `risk-map` read the snapshot.
-4. `update` recomputes changed files. A no-op update sets `edge_rebuild_skipped` and reads no history. Function churn and blame for the files in scope come from one `git log -p` stream (`src/history.rs`, driven by `src/engine/history_churn.rs`); files it cannot replay exactly fall back to `git log -L` per function and `git blame` per file.
+4. `update` recomputes changed files and reads the commits `analyzed_head..HEAD` (by date only for a snapshot without a recorded head), then records HEAD as `analyzed_head` (not for an update of one folder). A no-op update sets `edge_rebuild_skipped` and reads no history. `Engine::dispatch` runs `follow_head` (`src/engine/fresh.rs`) before a read tool: HEAD (read from `.git`) differs from `analyzed_head`, so the whole map is updated first (MCP: an `update` job waited for up to the first-use wait) and the reply carries `map_refreshed`, or `map_age` while it is still behind. Function churn and blame for the files in scope come from one `git log -p` stream (`src/history.rs`, driven by `src/engine/history_churn.rs`); files it cannot replay exactly fall back to `git log -L` per function and `git blame` per file.
 5. `risk-map` and `test-gaps` skip paths that `looks_like_test` accepts. A source file that also holds `#[test]` functions stays in those answers. The test functions themselves are not listed as untested code.
 
 ## Modules
@@ -22,6 +22,7 @@ The crate exposes two binaries. `chisel` is `src/main.rs`. `chisel-mcp` is `src/
 | `src/engine/selection.rs` | `diff_impact` extras: AGENTS.md `always-run` rules, paths a test reads (`reads`, detected at analyze), `run` commands per runner, the grouped summary past `limit`. |
 | `src/engine/callers.rs` | Callers of changed functions, a few calls up, read from source at query time, for `diff_impact` `depth`. |
 | `src/engine/resolve.rs` | Rust calls to definitions by type and path: owner types, receivers, std traits and methods; name-only matches at lower weight. |
+| `src/engine/fresh.rs` | The map follows HEAD: `read_head`, `follow_head` (refresh before a read tool), `update_whole`, the `map_age` text. |
 | `src/engine/overlay.rs` | `worktree_root`: an overlay of main's snapshot under `.chisel/overlays/<hash>/`, refreshed by `update` against that worktree. |
 | `src/engine/issues.rs` | Issue capture, suspects, hunk-to-unit and hunk-to-test mapping, fix summaries. |
 | `src/engine/rust_tests.rs` | The id of a cargo test the snapshot does not know yet: its module path followed from the crate root to the file that defines it. |

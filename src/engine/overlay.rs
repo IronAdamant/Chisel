@@ -305,7 +305,7 @@ impl Engine {
             &wt,
             Some((self.project_dir.clone(), std::sync::Arc::new(same))),
         ));
-        let mut refreshed = overlay.update();
+        let mut refreshed = overlay.update_whole();
         overlay.known_same.clear();
         if refreshed.is_ok() && !overlay.store.snapshot_path().is_file() {
             // Nothing differed and nothing needed a new stamp: publish the copy as it is.
@@ -317,12 +317,29 @@ impl Engine {
             Err(e) => Err(e),
         };
         let changed = overlay_files(&overlay, &dir);
+        // The overlay follows the worktree's HEAD; say so if it does not (a refresh that failed).
+        let age = match (
+            crate::store::meta_get(&overlay.store.doc, "analyzed_head"),
+            overlay.head_now(),
+        ) {
+            (Some(at), Some(head)) if at != head => {
+                let behind = overlay.git.count_between(&at, &head);
+                Some(format!(
+                    "{}; this answer is from the old map",
+                    age_text(&at, &head, behind)
+                ))
+            }
+            _ => None,
+        };
         self.overlays.insert(wt.clone(), overlay);
         let result = result?;
         self.reply_meta = vec![
             ("worktree".into(), Value::String(display_path(&wt))),
             ("overlay_files".into(), Value::Int(changed as i64)),
         ];
+        if let Some(age) = age.filter(|_| !matches!(name, "analyze" | "update")) {
+            self.reply_meta.push(("map_age".into(), Value::String(age)));
+        }
         Ok(self.with_reply_meta(result))
     }
 }

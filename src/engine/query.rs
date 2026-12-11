@@ -2757,7 +2757,7 @@ impl Engine {
 
     /// How long a read tool waits for the first analyze before answering `building` with the job
     /// (`CHISEL_MCP_WAIT_SECS`, default 90 s). The CLI analyses inline.
-    fn first_use_wait(&self) -> std::time::Duration {
+    pub(super) fn first_use_wait(&self) -> std::time::Duration {
         let secs = std::env::var("CHISEL_MCP_WAIT_SECS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
@@ -2827,22 +2827,19 @@ impl Engine {
         if let Some(reply) = self.first_use(name, args) {
             return Ok(reply);
         }
-        let reply = self.dispatch_routed(name, args)?;
-        Ok(match self.first_analyzed.take() {
-            Some(line) => {
-                let mut value = match reply {
-                    Value::Array(items) => {
-                        Value::object(vec![("items".into(), Value::Array(items))])
-                    }
-                    other => other,
-                };
-                if value.as_object().is_some() {
-                    value.insert("analyzed_first", Value::String(line));
-                }
-                value
-            }
-            None => reply,
-        })
+        // A worktree's answer comes from an overlay refreshed to that worktree on every call.
+        let age = match self.overlay_target(name, args) {
+            Ok(None) => self.follow_head(name, args),
+            _ => Vec::new(),
+        };
+        let mut reply = self.dispatch_routed(name, args)?;
+        for (key, field) in age {
+            reply = with_field(reply, key, field);
+        }
+        if let Some(line) = self.first_analyzed.take() {
+            reply = with_field(reply, "analyzed_first", Value::String(line));
+        }
+        Ok(reply)
     }
 
     fn dispatch_routed(&mut self, name: &str, args: &Value) -> Result<Value, String> {
@@ -2984,7 +2981,7 @@ impl Engine {
         };
         let auto = self.auto_plan(name, args);
         if matches!(auto, AutoPlan::Run) {
-            let _ = self.update();
+            let _ = self.update_whole();
         }
         let result = match name {
             "analyze" | "update"
@@ -3191,7 +3188,7 @@ impl Engine {
             .get("missing_from_db")
             .cloned()
             .unwrap_or(Value::Array(Vec::new()));
-        if self.update().is_err() {
+        if self.update_whole().is_err() {
             return Ok(first);
         }
         self.reply_meta.clear();
@@ -4142,6 +4139,18 @@ impl Engine {
         }
         Ok(Value::object(pairs))
     }
+}
+
+/// `key` added to a reply: on an object, or `{"items": [...], key}` around a list.
+fn with_field(reply: Value, key: &str, field: Value) -> Value {
+    let mut value = match reply {
+        Value::Array(items) => Value::object(vec![("items".into(), Value::Array(items))]),
+        other => other,
+    };
+    if value.as_object().is_some() {
+        value.insert(key, field);
+    }
+    value
 }
 
 /// `risk_map` and `triage` rows with their no-signal fields dropped (see `impact::compact_risk_row`).

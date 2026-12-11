@@ -3,6 +3,8 @@
 
 mod analyze;
 mod callers;
+mod fresh;
+pub(crate) use fresh::{age_text, read_head};
 mod issues;
 pub use issues::CaptureSummary;
 mod history_churn;

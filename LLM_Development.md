@@ -4,6 +4,14 @@ Chronological record of development activity on the Chisel project.
 
 ---
 
+## 2026-12-11 -- 0.27.0: the map follows HEAD; answers say how old the map is
+- From the round-5 field report: the map sat about 160 commits behind HEAD for two days (`update` was manual), so the lead stopped using it.
+- `src/engine/fresh.rs`: `read_head` (moved from `ready.rs`), `follow_head` (run by `Engine::dispatch` before a `FIRST_USE_TOOLS` call that is not routed to an overlay), `update_whole` (clears `directory`/`only_files` for the refresh), `age_text`. Replies gain `map_refreshed` or `map_age` (+ `auto_update_job_id` while an update job catches up).
+- `update` reads `git log analyzed_head..HEAD` instead of `--since <newest date>` (which missed merged lanes' older commits: 143 of 160 on a Specula clone) and records `analyzed_head`.
+- Overlays refresh with `update_whole` (the cached overlay engine kept the last call's `directory`) and add `map_age` if the overlay is not at the worktree's HEAD.
+- `ready`: behind HEAD is `ready` with the count; an update job is `ready`.
+- Tests: `tests/map_follows_head.rs`.
+
 ## 2026-11-29 -- 0.26.0: first use analyses, jobs report once, hints follow the switches, results become evidence and issues
 - From a Mem-Harness field report on a large Rust workspace: the snapshot (moved by `CHISEL_STORAGE_DIR`) started empty and every tool answered as if there were no tests; `analyze` hinted at the switched-off `start_job`.
 - `Engine::dispatch` runs `first_use` for `FIRST_USE_TOOLS`: a never-analysed project (no code units, no `analyzer_version`) is analysed first (CLI inline; MCP as a job waited up to 90 s, else `building` with the job). `mcp.rs` marks error and not-ready replies `isError`.

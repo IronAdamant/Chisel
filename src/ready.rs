@@ -1,11 +1,11 @@
 //! `chisel ready [--json]`: can Chisel answer for this project now? One line, from the counts
-//! file beside the snapshot (no tree scan, no lock, nothing created). Exits 0 whatever the
-//! state; 1 only when the state cannot be told.
+//! file beside the snapshot and `.git/HEAD` (no tree scan, no lock, nothing created; one
+//! `git rev-list --count` when HEAD has moved). A map behind HEAD is `ready`: the next read call
+//! brings it up to date itself. Exits 0 whatever the state; 1 only when it cannot be told.
 
 use crate::cli::Args;
 use crate::json::{self, Value};
 use crate::store;
-use std::path::Path;
 
 /// The state, as `{"tool","version","ready","state","summary","fix"}`.
 pub fn report(args: &Args) -> Value {
@@ -66,13 +66,18 @@ pub fn report(args: &Args) -> Value {
         },
     };
     let n = |k: &str| counts.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
-    if let Some(job) = live_job(&counts) {
+    let job = live_job(&counts);
+    // An analyze job builds the map: nothing to answer from yet. An update job (a read call's
+    // catch-up after a commit) leaves the old map answerable, and its answers say how old it is.
+    if let Some((id, kind)) = job
+        .as_ref()
+        .filter(|j| j.1 != "update" || n("code_units") == 0)
+    {
         return answer(
             false,
             "building",
             format!(
-                "a {} job ({}) is running; read tools wait for it or answer with its job_id",
-                job.1, job.0
+                "a {kind} job ({id}) is running; read tools wait for it or answer with its job_id"
             ),
             Value::Null,
         );
@@ -105,18 +110,27 @@ pub fn report(args: &Args) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    match head(&args.project_dir) {
+    if let Some((id, _)) = job {
+        return answer(
+            true,
+            "ready",
+            format!("{facts}; update job {id} is bringing it up to HEAD, answers until then say how far behind they are"),
+            Value::Null,
+        );
+    }
+    match crate::engine::read_head(&args.project_dir) {
         Some(now) if !analysed_head.is_empty() && now != analysed_head => {
-            // Behind HEAD, still answerable: read tools re-index a small diff on use.
+            // Behind HEAD, and that is no fault: the next read call refreshes it first.
+            let behind = crate::git::GitAnalyzer::new(args.project_dir.to_string_lossy())
+                .count_between(&analysed_head, &now);
             answer(
                 true,
-                "stale",
+                "ready",
                 format!(
-                    "{facts}; analysed at {}, HEAD is {}",
-                    short(&analysed_head),
-                    short(&now)
+                    "{facts}; {}, the next read call brings it up to date",
+                    crate::engine::age_text(&analysed_head, &now, behind)
                 ),
-                fix("update"),
+                Value::Null,
             )
         }
         _ => answer(true, "ready", facts, Value::Null),
@@ -147,42 +161,6 @@ fn live_job(counts: &Value) -> Option<(String, String)> {
                 )
             })
         })
-}
-
-fn short(sha: &str) -> &str {
-    sha.get(..10).unwrap_or(sha)
-}
-
-/// HEAD's commit, read from `.git` without running git (a loose ref or `packed-refs`).
-fn head(project: &Path) -> Option<String> {
-    let root = crate::engine::git_root(project)?;
-    let dotgit = root.join(".git");
-    let gitdir = if dotgit.is_dir() {
-        dotgit
-    } else {
-        let text = std::fs::read_to_string(&dotgit).ok()?;
-        root.join(text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim())
-    };
-    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(rel) => gitdir.join(rel.trim()),
-        Err(_) => gitdir.clone(),
-    };
-    let text = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
-    let text = text.trim();
-    let Some(name) = text.strip_prefix("ref:").map(str::trim) else {
-        return Some(text.to_string());
-    };
-    for dir in [&gitdir, &common] {
-        if let Ok(sha) = std::fs::read_to_string(dir.join(name)) {
-            return Some(sha.trim().to_string());
-        }
-    }
-    let packed = std::fs::read_to_string(common.join("packed-refs")).ok()?;
-    packed.lines().find_map(|l| {
-        l.strip_suffix(name)
-            .map(|sha| sha.trim().to_string())
-            .filter(|sha| sha.len() >= 40)
-    })
 }
 
 /// The command: one line of JSON with `--json`, else the summary and the fix.

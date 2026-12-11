@@ -408,7 +408,7 @@ pub fn serve(
 fn instructions(groups: &ToolFilter) -> String {
     let t = |name: &str| format!("{}{name}", crate::engine::tool_prefix());
     let mut text = format!(
-        "Which tests do I need to run for what I just changed? Call {} (in a git worktree pass worktree_root; committed work too: since=main); its run field holds the commands. After the run, {} each result; {} then says which reached tests have no result on this tree. A read tool on a project never analysed analyses it first. {} and {} block until done; pass waitSeconds for an early answer with a job_id, and {} waits for that job. Branch on status.",
+        "Which tests do I need to run for what I just changed? Call {} (in a git worktree pass worktree_root; committed work too: since=main); its run field holds the commands. After the run, {} each result; {} then says which reached tests have no result on this tree. A read tool on a project never analysed analyses it first, and one on a map behind HEAD refreshes it first (map_refreshed; map_age when it is still behind). {} and {} block until done; pass waitSeconds for an early answer with a job_id, and {} waits for that job. Branch on status.",
         t("diff_impact"), t("record_result"), t("diff_impact"), t("analyze"), t("update"), t("job_status")
     );
     if groups.enabled("issues") {
