@@ -22,10 +22,89 @@ fn storage(project: &Path, args: &Args) -> PathBuf {
         .unwrap_or_else(|| project.join(".chisel"))
 }
 
-/// Command, output and project dir from a PostToolUse payload. `None` unless it is Bash.
-fn from_hook(payload: &str) -> Option<(String, String, Option<PathBuf>)> {
+/// Extract the output of step `step_idx` from an AGY `transcript.jsonl` file
+/// (falling back to sibling `transcript_full.jsonl` when `truncated_fields` includes `"content"`).
+fn agy_step_output(transcript: &Path, step_idx: i64) -> Option<String> {
+    let find_step = |path: &Path| -> Option<(String, bool)> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let needle = format!("\"step_index\":{step_idx}");
+        let needle_sp = format!("\"step_index\": {step_idx}");
+        for line in text.lines().rev() {
+            if !line.contains(&needle) && !line.contains(&needle_sp) {
+                continue;
+            }
+            let Ok(v) = json::parse(line) else {
+                continue;
+            };
+            if v.get("step_index").and_then(|s| s.as_i64()) != Some(step_idx) {
+                continue;
+            }
+            let content = v
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_string();
+            let truncated = v
+                .get("truncated_fields")
+                .and_then(|a| a.as_array())
+                .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")));
+            return Some((content, truncated));
+        }
+        None
+    };
+
+    let (mut content, truncated) = find_step(transcript)?;
+    if truncated {
+        let full = transcript.with_file_name("transcript_full.jsonl");
+        if let Some((full_content, _)) = find_step(&full) {
+            content = full_content;
+        }
+    }
+    let trimmed = match content.find("\nCommand output:\n") {
+        Some(idx) => content[idx + "\nCommand output:\n".len()..].to_string(),
+        None => content,
+    };
+    Some(trimmed)
+}
+
+/// Command, output, project dir, and whether the payload came from AGY.
+/// `None` unless the tool call is a shell command (`Bash`, `PowerShell`, or AGY `run_command`).
+fn from_hook(payload: &str) -> Option<(String, String, Option<PathBuf>, bool)> {
     let doc = json::parse(payload).ok()?;
-    if doc.get("tool_name").and_then(|v| v.as_str()) != Some("Bash") {
+    // Antigravity (AGY) camelCase PostToolUse payload.
+    if let Some(tc) = doc.get("toolCall") {
+        if tc.get("name").and_then(|v| v.as_str()) != Some("run_command") {
+            return None;
+        }
+        let command = tc
+            .get("args")
+            .and_then(|a| a.get("CommandLine").or_else(|| a.get("command")))
+            .and_then(|v| v.as_str())?
+            .to_string();
+        let cwd = doc
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                doc.get("workspacePaths")
+                    .and_then(|a| a.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(PathBuf::from);
+        let transcript = doc
+            .get("transcriptPath")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)?;
+        let step_idx = doc.get("stepIdx").and_then(|v| v.as_i64())?;
+        let output = agy_step_output(&transcript, step_idx)?;
+        return Some((command, output, cwd, true));
+    }
+
+    let tool = doc.get("tool_name").and_then(|v| v.as_str())?;
+    if tool != "Bash" && tool != "PowerShell" {
         return None;
     }
     let command = doc
@@ -51,14 +130,20 @@ fn from_hook(payload: &str) -> Option<(String, String, Option<PathBuf>)> {
         output = text("output");
     }
     let cwd = doc.get("cwd").and_then(|v| v.as_str()).map(PathBuf::from);
-    Some((command, output, cwd))
+    Some((command, output, cwd, false))
+}
+
+fn is_agy_hook_payload(payload: &str) -> bool {
+    json::parse(payload)
+        .ok()
+        .is_some_and(|d| d.get("hookEventName").is_some() || d.get("toolCall").is_some())
 }
 
 /// The line to show, or `None` when nothing new happened. Errors are swallowed: a hook must
 /// never disturb the session.
 fn capture_inner(args: &Args, input: String) -> Option<String> {
     let (command, output, project) = if args.hook {
-        let (command, output, cwd) = from_hook(&input)?;
+        let (command, output, cwd, _) = from_hook(&input)?;
         (
             command,
             output,
@@ -118,10 +203,14 @@ pub fn capture_cmd(args: &Args) -> i32 {
     let _ = std::io::stdin().read_to_string(&mut input);
     let start = Instant::now();
     std::panic::set_hook(Box::new(|_| {}));
+    let agy_mode = args.hook && (args.host.eq_ignore_ascii_case("agy") || is_agy_hook_payload(&input));
     let line = std::panic::catch_unwind(|| capture_inner(args, input))
         .ok()
         .flatten();
-    if let Some(line) = line {
+    if agy_mode {
+        // AGY PostToolUse uses strict protojson and only accepts `{}` or `overwriteResult`.
+        println!("{{}}");
+    } else if let Some(line) = line {
         if args.hook {
             let out = Value::object(vec![(
                 "hookSpecificOutput".into(),
@@ -142,23 +231,90 @@ pub fn capture_cmd(args: &Args) -> i32 {
 }
 
 /// `chisel issues --brief`: at most two lines for a SessionStart hook; nothing when all is well.
+/// With `--host agy`, reads workspace `cwd` from AGY stdin and emits AGY `injectSteps` JSON.
 pub fn brief(args: &Args) -> i32 {
+    let agy_mode = args.host.eq_ignore_ascii_case("agy");
+    let mut project = args.project_dir.clone();
+    if agy_mode {
+        let mut stdin = String::new();
+        let _ = std::io::stdin().read_to_string(&mut stdin);
+        if let Ok(doc) = json::parse(&stdin) {
+            if let Some(cwd) = doc
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    doc.get("workspacePaths")
+                        .and_then(|a| a.as_array())
+                        .and_then(|arr| arr.first())
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
+            {
+                project = PathBuf::from(cwd);
+            }
+        }
+    }
     std::panic::set_hook(Box::new(|_| {}));
     let lines = std::panic::catch_unwind(|| {
-        let store = storage(&args.project_dir, args);
+        let store = storage(&project, args);
         if !store.join("store").is_file() {
             return Vec::new();
         }
-        match Engine::open(&args.project_dir, Some(&store)) {
+        match Engine::open(&project, Some(&store)) {
             Ok(mut engine) => engine.issues_brief(),
             Err(e) => vec![unreadable(&e)],
         }
     })
     .unwrap_or_default();
+    if agy_mode {
+        if lines.is_empty() {
+            println!("{{}}");
+        } else {
+            let out = Value::object(vec![(
+                "injectSteps".into(),
+                Value::Array(vec![Value::object(vec![(
+                    "systemMessage".into(),
+                    Value::object(vec![("systemMessage".into(), Value::String(lines.join("\n")))]),
+                )])]),
+            )]);
+            println!("{}", json::to_string(&out).unwrap_or_else(|_| "{}".into()));
+        }
+        return 0;
+    }
     for line in lines {
         println!("{line}");
     }
     0
+}
+
+/// The hooks block for AGY's `.agents/hooks.json`, calling `program`.
+pub fn agy_hook_settings(program: &str) -> Value {
+    let hook = |cmd: String| {
+        Value::object(vec![
+            ("type".into(), Value::String("command".into())),
+            ("command".into(), Value::String(cmd)),
+        ])
+    };
+    Value::object(vec![(
+        "chisel".into(),
+        Value::object(vec![
+            (
+                "PostToolUse".into(),
+                Value::Array(vec![Value::object(vec![
+                    ("matcher".into(), Value::String("run_command".into())),
+                    (
+                        "hooks".into(),
+                        Value::Array(vec![hook(format!("{program} capture --hook --host agy"))]),
+                    ),
+                ])]),
+            ),
+            (
+                "SessionStart".into(),
+                Value::Array(vec![hook(format!("{program} issues --brief --host agy"))]),
+            ),
+        ]),
+    )])
 }
 
 /// The hooks block for `.claude/settings.json`, calling `program`.
@@ -244,9 +400,53 @@ pub fn merge_hooks(settings: &mut Value, program: &str) {
     }
 }
 
-/// `chisel hook-install`: print the hooks; with `--write`, merge them into
-/// `.claude/settings.local.json` (machine-specific: it names this binary's path).
+/// `chisel hook-install [--host claude|agy] [--write]`: print the hooks; with `--write`,
+/// merge them into `.claude/settings.local.json` (or `.agents/hooks.json` for `--host agy`).
 pub fn hook_install(args: &Args) -> Result<i32, String> {
+    if args.host.eq_ignore_ascii_case("agy") {
+        if !args.write {
+            println!(
+                "{}",
+                json::to_string_pretty(&agy_hook_settings("chisel")).map_err(|e| e.message)?
+            );
+            println!("Add this to .agents/hooks.json (or ~/.gemini/config/hooks.json), or run `chisel hook-install --host agy --write` to merge it into .agents/hooks.json with this binary's path.");
+            return Ok(0);
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = exe.to_string_lossy().replace('\\', "/");
+        let program = if exe.contains(' ') {
+            format!("\"{exe}\"")
+        } else {
+            exe
+        };
+        let dir = args.project_dir.join(".agents");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("hooks.json");
+        let mut root = match std::fs::read_to_string(&path) {
+            Ok(text) => json::parse(&text).map_err(|e| {
+                format!(
+                    "{} is not valid JSON ({}); fix it or move it aside",
+                    path.display(),
+                    e.message
+                )
+            })?,
+            Err(_) => Value::object(vec![]),
+        };
+        let agy = agy_hook_settings(&program);
+        if let Some(entry) = agy.get("chisel").cloned() {
+            root.insert("chisel", entry);
+        }
+        std::fs::write(
+            &path,
+            json::to_string_pretty(&root).map_err(|e| e.message)? + "\n",
+        )
+        .map_err(|e| e.to_string())?;
+        println!(
+            "Wrote Chisel's AGY PostToolUse and SessionStart hooks to {}",
+            path.display()
+        );
+        return Ok(0);
+    }
     if !args.write {
         println!(
             "{}",
@@ -295,12 +495,54 @@ mod tests {
     #[test]
     fn hook_payload_only_for_bash() {
         let payload = r#"{"session_id":"s","cwd":"C:/work/proj","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cargo test"},"tool_response":{"stdout":"test a ... ok","stderr":"","interrupted":false}}"#;
-        let (cmd, out, cwd) = from_hook(payload).unwrap();
+        let (cmd, out, cwd, agy) = from_hook(payload).unwrap();
         assert_eq!(
-            (cmd.as_str(), out.as_str(), cwd.unwrap()),
-            ("cargo test", "test a ... ok", PathBuf::from("C:/work/proj"))
+            (cmd.as_str(), out.as_str(), cwd.unwrap(), agy),
+            ("cargo test", "test a ... ok", PathBuf::from("C:/work/proj"), false)
         );
         assert!(from_hook(r#"{"tool_name":"Edit","tool_input":{}}"#).is_none());
+    }
+
+    #[test]
+    fn agy_hook_payload_reads_transcript_and_full_fallback() {
+        let dir = std::env::temp_dir().join(format!("chisel-agy-hook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tr = dir.join("transcript.jsonl");
+        let full = dir.join("transcript_full.jsonl");
+        std::fs::write(
+            &tr,
+            "{\"step_index\":7,\"type\":\"GENERIC\",\"content\":\"short\",\"truncated_fields\":[\"content\"]}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &full,
+            "{\"step_index\":7,\"type\":\"GENERIC\",\"content\":\"Command exited with code 1.\\n\\nCommand output:\\ntest foo ... FAILED\"}\n",
+        )
+        .unwrap();
+        let payload = json::to_string(&Value::object(vec![
+            ("hookEventName".into(), Value::String("PostToolUse".into())),
+            ("cwd".into(), Value::String("C:/work/proj".into())),
+            ("transcriptPath".into(), Value::String(tr.to_string_lossy().into_owned())),
+            ("stepIdx".into(), Value::Int(7)),
+            (
+                "toolCall".into(),
+                Value::object(vec![
+                    ("name".into(), Value::String("run_command".into())),
+                    (
+                        "args".into(),
+                        Value::object(vec![("CommandLine".into(), Value::String("cargo test".into()))]),
+                    ),
+                ]),
+            ),
+        ]))
+        .unwrap();
+        let (cmd, out, cwd, agy) = from_hook(&payload).unwrap();
+        assert_eq!(cmd, "cargo test");
+        assert_eq!(out, "test foo ... FAILED");
+        assert_eq!(cwd, Some(PathBuf::from("C:/work/proj")));
+        assert!(agy);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

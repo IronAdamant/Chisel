@@ -477,10 +477,19 @@ impl Surface {
         let get = |var: &str| std::env::var(var).ok().filter(|v| !v.trim().is_empty());
         let (env_tools, env_disable) = (get(TOOLS_VAR), get(DISABLE_VAR));
         ToolFilter::parse(env_tools.as_deref(), env_disable.as_deref())?;
+        let path = {
+            let a = project.join("AGENTS.md");
+            if a.is_file() {
+                a
+            } else {
+                let g = project.join("GEMINI.md");
+                if g.is_file() { g } else { a }
+            }
+        };
         let mut surface = Surface {
             env_tools,
             env_disable,
-            path: project.join("AGENTS.md"),
+            path,
             stamp: None,
             file: AgentLines::default(),
             filter: ToolFilter::default(),
