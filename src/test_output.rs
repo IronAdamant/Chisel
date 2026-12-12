@@ -68,10 +68,17 @@ pub fn relative(path: &str, project: Option<&Path>) -> String {
         .trim_matches('\'')
         .replace("\\\\", "/")
         .replace('\\', "/");
-    let p = p
-        .strip_prefix("file:///")
-        .map(|s| s.to_string())
-        .unwrap_or(p);
+    let p = match p.strip_prefix("file:///") {
+        Some(rest) => {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                rest.to_string()
+            } else {
+                format!("/{rest}")
+            }
+        }
+        None => p,
+    };
     if let Some(root) = project {
         let root = root.to_string_lossy().replace('\\', "/");
         let root = root.trim_end_matches('/');
@@ -1042,6 +1049,14 @@ mod tests {
             "test/a.js:5"
         );
         assert_eq!(location("src\\lib.rs:10:22", None), "src/lib.rs:10");
+        assert_eq!(
+            relative("file:///Users/dev/proj/test/a.mjs", Some(Path::new("/Users/dev/proj"))),
+            "test/a.mjs"
+        );
+        assert_eq!(
+            relative("file:///C:/work/proj/test/a.mjs", Some(root)),
+            "test/a.mjs"
+        );
     }
 
     #[test]

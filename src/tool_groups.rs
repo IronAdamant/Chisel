@@ -460,10 +460,21 @@ pub fn parse_agents_md(text: &str) -> AgentLines {
 pub struct Surface {
     env_tools: Option<String>,
     env_disable: Option<String>,
+    project: PathBuf,
     path: PathBuf,
     stamp: Option<(SystemTime, u64)>,
     pub file: AgentLines,
     pub filter: ToolFilter,
+}
+
+fn config_path(project: &Path) -> PathBuf {
+    let a = project.join("AGENTS.md");
+    if a.is_file() {
+        a
+    } else {
+        let g = project.join("GEMINI.md");
+        if g.is_file() { g } else { a }
+    }
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -477,18 +488,11 @@ impl Surface {
         let get = |var: &str| std::env::var(var).ok().filter(|v| !v.trim().is_empty());
         let (env_tools, env_disable) = (get(TOOLS_VAR), get(DISABLE_VAR));
         ToolFilter::parse(env_tools.as_deref(), env_disable.as_deref())?;
-        let path = {
-            let a = project.join("AGENTS.md");
-            if a.is_file() {
-                a
-            } else {
-                let g = project.join("GEMINI.md");
-                if g.is_file() { g } else { a }
-            }
-        };
+        let path = config_path(project);
         let mut surface = Surface {
             env_tools,
             env_disable,
+            project: project.to_path_buf(),
             path,
             stamp: None,
             file: AgentLines::default(),
@@ -518,11 +522,14 @@ impl Surface {
         self.filter = ToolFilter::build(tools.as_ref(), disable.as_ref());
     }
 
-    /// Re-read AGENTS.md if its mtime or size changed. True when the visible tools changed.
+    /// Re-read AGENTS.md (or GEMINI.md fallback) if it appeared, switched, or changed.
+    /// True when the visible tools changed.
     pub fn refresh(&mut self) -> bool {
-        if stamp(&self.path) == self.stamp {
+        let next = config_path(&self.project);
+        if next == self.path && stamp(&self.path) == self.stamp {
             return false;
         }
+        self.path = next;
         let before: Vec<String> = self
             .filter
             .hidden_tools()
@@ -670,5 +677,33 @@ mod tests {
             "{:?}",
             lines.warnings
         );
+    }
+
+    #[test]
+    fn surface_falls_back_to_gemini_md_and_refreshes() {
+        let dir = std::env::temp_dir().join(format!("chisel-gemini-md-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut surface = Surface::start(&dir).unwrap();
+        assert!(surface.filter.hidden_tools().is_empty());
+
+        std::fs::write(
+            dir.join("GEMINI.md"),
+            "```agent-tools\nchisel: disable locks\n```\n",
+        )
+        .unwrap();
+        assert!(surface.refresh(), "mid-session GEMINI.md should be picked up");
+        assert!(surface.filter.hidden_tools().contains(&"acquire_file_lock"));
+
+        // AGENTS.md takes precedence when created later.
+        std::fs::write(
+            dir.join("AGENTS.md"),
+            "```agent-tools\nchisel: disable risk\n```\n",
+        )
+        .unwrap();
+        assert!(surface.refresh(), "AGENTS.md should take precedence over GEMINI.md");
+        assert!(!surface.filter.hidden_tools().contains(&"acquire_file_lock"));
+        assert!(surface.filter.hidden_tools().contains(&"risk_map"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

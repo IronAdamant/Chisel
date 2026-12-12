@@ -531,6 +531,7 @@ pub fn run(args: &Args) -> Result<i32, String> {
         // A hook reads the payload's cwd, and hook-install only writes a settings file.
         cmd if args.no_project.is_some()
             && !matches!(cmd, "capture" | "hook-install")
+            && !(cmd == "issues" && args.brief)
             && crate::cli_text::command_entry(cmd).is_some() =>
         {
             let body = Value::object(vec![

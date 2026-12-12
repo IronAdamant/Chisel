@@ -22,9 +22,58 @@ fn storage(project: &Path, args: &Args) -> PathBuf {
         .unwrap_or_else(|| project.join(".chisel"))
 }
 
-/// Extract the output of step `step_idx` from an AGY `transcript.jsonl` file
-/// (falling back to sibling `transcript_full.jsonl` when `truncated_fields` includes `"content"`).
+/// Convert a `file://` URI to a local filesystem path (handles both Unix
+/// `file:///Users/...` and Windows `file:///C:/...`).
+fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file:///")?;
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(PathBuf::from(rest))
+    } else {
+        Some(PathBuf::from(format!("/{rest}")))
+    }
+}
+
+/// Extract a referenced full-output `file://` path from an AGY truncation notice.
+fn agy_truncated_file(content: &str) -> Option<PathBuf> {
+    const MARKER: &str = "in a file at file://";
+    let start = content.find(MARKER)? + "in a file at ".len();
+    let tail = &content[start..];
+    let end = tail
+        .find(|c: char| c.is_whitespace())
+        .unwrap_or(tail.len());
+    let uri = tail[..end].trim_end_matches('.');
+    file_uri_to_path(uri)
+}
+
+/// Strip the leading `Command exited with code ...\n\nCommand output:\n` header if present.
+fn strip_command_output_header(content: String) -> String {
+    if let Some(idx) = content.find("\nCommand output:\n") {
+        return content[idx + "\nCommand output:\n".len()..].to_string();
+    }
+    if let Some(idx) = content.find("\r\nCommand output:\r\n") {
+        return content[idx + "\r\nCommand output:\r\n".len()..].to_string();
+    }
+    content
+}
+
+/// Extract the output of step `step_idx` from AGY's step output file (`../steps/<idx>/output.txt`)
+/// or `transcript.jsonl` (falling back to sibling `transcript_full.jsonl` when `truncated_fields`
+/// includes `"content"`, or a referenced `file://` output file when the tool output was truncated).
 fn agy_step_output(transcript: &Path, step_idx: i64) -> Option<String> {
+    // AGY writes the complete, untruncated command output to `.system_generated/steps/<idx>/output.txt`
+    // next to `.system_generated/logs/transcript.jsonl`. Prefer it when present so large test runs
+    // whose transcript entries have their middle truncated are still parsed in full.
+    if let Some(step_file) = transcript
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("steps").join(step_idx.to_string()).join("output.txt"))
+    {
+        if let Ok(text) = std::fs::read_to_string(&step_file) {
+            return Some(strip_command_output_header(text));
+        }
+    }
+
     let find_step = |path: &Path| -> Option<(String, bool)> {
         let text = std::fs::read_to_string(path).ok()?;
         let needle = format!("\"step_index\":{step_idx}");
@@ -60,11 +109,12 @@ fn agy_step_output(transcript: &Path, step_idx: i64) -> Option<String> {
             content = full_content;
         }
     }
-    let trimmed = match content.find("\nCommand output:\n") {
-        Some(idx) => content[idx + "\nCommand output:\n".len()..].to_string(),
-        None => content,
-    };
-    Some(trimmed)
+    if let Some(full_path) = agy_truncated_file(&content) {
+        if let Ok(full_text) = std::fs::read_to_string(&full_path) {
+            content = full_text;
+        }
+    }
+    Some(strip_command_output_header(content))
 }
 
 /// Command, output, project dir, and whether the payload came from AGY.
@@ -144,11 +194,10 @@ fn is_agy_hook_payload(payload: &str) -> bool {
 fn capture_inner(args: &Args, input: String) -> Option<String> {
     let (command, output, project) = if args.hook {
         let (command, output, cwd, _) = from_hook(&input)?;
-        (
-            command,
-            output,
-            cwd.unwrap_or_else(|| args.project_dir.clone()),
-        )
+        let project = cwd
+            .map(|dir| crate::engine::git_root(&dir).unwrap_or(dir))
+            .unwrap_or_else(|| args.project_dir.clone());
+        (command, output, project)
     } else {
         (
             args.capture_command.clone().unwrap_or_default(),
@@ -251,7 +300,8 @@ pub fn brief(args: &Args) -> i32 {
                         .filter(|s| !s.trim().is_empty())
                 })
             {
-                project = PathBuf::from(cwd);
+                let dir = PathBuf::from(cwd);
+                project = crate::engine::git_root(&dir).unwrap_or(dir);
             }
         }
     }
@@ -542,6 +592,107 @@ mod tests {
         assert_eq!(out, "test foo ... FAILED");
         assert_eq!(cwd, Some(PathBuf::from("C:/work/proj")));
         assert!(agy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_hook_payload_prefers_step_output_file_when_present() {
+        let dir = std::env::temp_dir().join(format!("chisel-agy-stepfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let logs = dir.join("logs");
+        let step_dir = dir.join("steps").join("42");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&step_dir).unwrap();
+        let tr = logs.join("transcript.jsonl");
+        std::fs::write(
+            &tr,
+            "{\"step_index\":42,\"type\":\"GENERIC\",\"content\":\"The tool's output was truncated.\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            step_dir.join("output.txt"),
+            "Command exited with code 1.\r\n\r\nCommand output:\r\ntest bar ... FAILED\r\n",
+        )
+        .unwrap();
+        let payload = json::to_string(&Value::object(vec![
+            ("hookEventName".into(), Value::String("PostToolUse".into())),
+            ("cwd".into(), Value::String("/Users/dev/proj".into())),
+            (
+                "transcriptPath".into(),
+                Value::String(tr.to_string_lossy().into_owned()),
+            ),
+            ("stepIdx".into(), Value::Int(42)),
+            (
+                "toolCall".into(),
+                Value::object(vec![
+                    ("name".into(), Value::String("run_command".into())),
+                    (
+                        "args".into(),
+                        Value::object(vec![(
+                            "CommandLine".into(),
+                            Value::String("cargo test".into()),
+                        )]),
+                    ),
+                ]),
+            ),
+        ]))
+        .unwrap();
+        let (cmd, out, cwd, agy) = from_hook(&payload).unwrap();
+        assert_eq!(cmd, "cargo test");
+        assert_eq!(out, "test bar ... FAILED\r\n");
+        assert_eq!(cwd, Some(PathBuf::from("/Users/dev/proj")));
+        assert!(agy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_hook_payload_follows_file_uri_in_truncated_transcript() {
+        let dir = std::env::temp_dir().join(format!("chisel-agy-uri-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_file = dir.join("full_out.txt");
+        std::fs::write(
+            &out_file,
+            "Command exited with code 0.\n\nCommand output:\ntest baz ... ok\n",
+        )
+        .unwrap();
+        let uri_path = out_file.to_string_lossy().replace('\\', "/");
+        let uri = if uri_path.starts_with('/') {
+            format!("file://{uri_path}")
+        } else {
+            format!("file:///{uri_path}")
+        };
+        let tr = dir.join("transcript.jsonl");
+        let entry = json::to_string(&Value::object(vec![
+            ("step_index".into(), Value::Int(9)),
+            (
+                "content".into(),
+                Value::String(format!(
+                    "The tool's output was truncated. You can find the full output in a file at {uri}.\n\nPreview"
+                )),
+            ),
+        ]))
+        .unwrap();
+        std::fs::write(&tr, format!("{entry}\n")).unwrap();
+        let out = agy_step_output(&tr, 9).unwrap();
+        assert_eq!(out, "test baz ... ok\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn issues_brief_bypasses_no_project_guard() {
+        let dir = std::env::temp_dir().join(format!("chisel-brief-nogit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut args = crate::cli::parse(&[
+            "issues".into(),
+            "--brief".into(),
+            "--project-dir".into(),
+            dir.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+        args.no_project = Some("No project: outside git".into());
+        assert_eq!(crate::cli::run(&args).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
