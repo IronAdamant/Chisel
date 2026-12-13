@@ -23,6 +23,28 @@ fn unittest_module(file: &str) -> String {
         .replace(['/', '\\'], ".")
 }
 
+/// Whole-identifier word match used for afferent public-symbol reference checks.
+fn contains_word(text: &str, word: &str) -> bool {
+    if word.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = text[from..].find(word) {
+        let pos = from + rel;
+        let end = pos + word.len();
+        let before_ok =
+            pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_';
+        let after_ok =
+            end == bytes.len() || !bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_';
+        if before_ok && after_ok {
+            return true;
+        }
+        from = pos + 1;
+    }
+    false
+}
+
 /// Whether the project runs its Python tests with pytest: a pytest config (`pytest.ini`,
 /// `conftest.py`, `[tool.pytest...]` in `pyproject.toml`, `[tool:pytest]` in `setup.cfg`,
 /// `[pytest]` in `tox.ini`), a test file that imports pytest, or pytest importable by the
@@ -680,6 +702,427 @@ impl Engine {
         (list, total, run)
     }
 
+    /// Files participating in any Tarjan SCC import cycle in the current snapshot.
+    fn snapshot_cycle_files(&self) -> BTreeSet<String> {
+        let imports = self.store.rows("import_edges");
+        if imports.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut nodes: BTreeSet<String> = BTreeSet::new();
+        let mut directed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for edge in imports {
+            let conf = edge
+                .get("confidence")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0);
+            if conf < 1.0 {
+                continue;
+            }
+            let from = edge
+                .get("importer_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let to = edge
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !from.is_empty() && !to.is_empty() && from != to {
+                nodes.insert(from.to_string());
+                nodes.insert(to.to_string());
+                directed
+                    .entry(from.to_string())
+                    .or_default()
+                    .insert(to.to_string());
+            }
+        }
+        let all: Vec<String> = nodes.into_iter().collect();
+        impact::import_cycles(&all, &directed)
+            .into_iter()
+            .filter_map(|c| {
+                c.get("files")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.to_vec())
+            })
+            .flatten()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect()
+    }
+
+    /// Quantitative 6-signal risk score for one indexed file without rescoring the entire repo.
+    fn quick_file_risk_score(&self, file: &str) -> f64 {
+        let churn_rows = self.store.churn_for_file(file);
+        if churn_rows.is_empty() {
+            return 0.0;
+        }
+        let churn_raw = churn_rows
+            .iter()
+            .find(|c| {
+                c.get("unit_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .is_empty()
+            })
+            .and_then(|c| c.get("churn_score").and_then(|v| v.as_f64()))
+            .unwrap_or(0.0);
+        let query_min: i64 = store::meta_get(&self.store.doc, "co_change_query_min")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        let co_count = self
+            .store
+            .co_for_file(file)
+            .into_iter()
+            .filter(|c| {
+                c.get("co_commit_count")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    >= query_min
+            })
+            .count();
+        let mut import_neighbors = BTreeSet::new();
+        for e in self.store.rows("import_edges") {
+            let a = e
+                .get("importer_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let b = e
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let conf = e.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            if conf >= 1.0 {
+                if a == file {
+                    import_neighbors.insert(b.to_string());
+                } else if b == file {
+                    import_neighbors.insert(a.to_string());
+                }
+            }
+        }
+        let file_units: Vec<&Value> = self
+            .store
+            .units_by_file(file)
+            .into_iter()
+            .filter(|u| !is_test_unit_row(u))
+            .collect();
+        let (mut tested_lines, mut total_lines, mut tested_units) = (0i64, 0i64, 0i64);
+        let (mut call_edges, mut total_edges, mut dynamic_edges) = (0i64, 0i64, 0i64);
+        let mut covering = BTreeSet::new();
+        for u in &file_units {
+            let start = u.get("line_start").and_then(|v| v.as_i64()).unwrap_or(1);
+            let end = u.get("line_end").and_then(|v| v.as_i64()).unwrap_or(start);
+            let lines = (end - start + 1).max(0);
+            total_lines += lines;
+            let id = u.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let uedges = self.store.edges_for_code(id);
+            if !uedges.is_empty() {
+                tested_units += 1;
+                tested_lines += lines;
+                for e in uedges {
+                    if let Some(tid) = e.get("test_id").and_then(|v| v.as_str()) {
+                        covering.insert(tid.to_string());
+                    }
+                    total_edges += 1;
+                    let kind = e.get("edge_type").and_then(|v| v.as_str()).unwrap_or("");
+                    if kind == "call" {
+                        call_edges += 1;
+                    }
+                    if kind == "dynamic_import" || kind == "eval_import" {
+                        dynamic_edges += 1;
+                    }
+                }
+            }
+        }
+        let hash = self.store.hash_for_file(file);
+        let mut lines_by_author: BTreeMap<String, i64> = BTreeMap::new();
+        for b in self.store.blame_for_file(file) {
+            if b.get("content_hash").and_then(|v| v.as_str()) != Some(hash.as_str()) {
+                continue;
+            }
+            let a = b
+                .get("author")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let ls = b.get("line_start").and_then(|v| v.as_i64()).unwrap_or(0);
+            let le = b.get("line_end").and_then(|v| v.as_i64()).unwrap_or(ls);
+            *lines_by_author.entry(a).or_default() += (le - ls + 1).max(0);
+        }
+        let conc = impact::author_concentration(&lines_by_author);
+        let recorded = self.store.rows("test_results");
+        let instability = test_instability(
+            &covering,
+            &failure_rate_map(recorded),
+            &duration_cv_map(recorded),
+        );
+        let scored = impact::score_file(&impact::RiskInputs {
+            file_path: file.to_string(),
+            churn_raw,
+            co_change_count: co_count,
+            branch_co_count: 0,
+            import_neighbors: import_neighbors.into_iter().collect(),
+            coupling_partners: Vec::new(),
+            tested_lines,
+            total_lines,
+            tested_units,
+            unit_count: file_units.len() as i64,
+            covering_tests: covering.len(),
+            call_edges,
+            total_edges,
+            dynamic_edges,
+            author_conc: conc,
+            instability,
+            eval_patterns: 0,
+            exclude_new_file_boost: self.exclude_new_file_boost,
+            coverage_mode: self.coverage_mode.clone(),
+            proximity_hops: None,
+            proximity: false,
+        });
+        scored
+            .get("risk_score")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+    }
+
+    /// Count distinct non-test external files that reference/call `sym` defined in `file`.
+    fn afferent_callers_for_symbol(&self, file: &str, sym: &str) -> usize {
+        let mut callers: BTreeSet<String> = BTreeSet::new();
+        for c in self.callers(&[(file.to_string(), sym.to_string())], 2) {
+            if let Some((cf, _)) = c.id.split_once(':') {
+                if cf != file && !looks_like_test(cf) {
+                    callers.insert(cf.to_string());
+                }
+            }
+        }
+        for edge in self.store.rows("import_edges") {
+            let imp = edge
+                .get("importer_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let target = edge
+                .get("imported_file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if target == file && imp != file && !imp.is_empty() && !looks_like_test(imp) {
+                let text = fs::read_to_string(self.sources().path(imp)).unwrap_or_default();
+                if contains_word(&text, sym) {
+                    callers.insert(imp.to_string());
+                }
+            }
+        }
+        if callers.is_empty() {
+            let lang = extract::detect_language(file);
+            let mut seen_files: BTreeSet<&str> = BTreeSet::new();
+            for u in self.store.rows("code_units") {
+                let Some(other) = u.get("file_path").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if other == file
+                    || looks_like_test(other)
+                    || extract::detect_language(other) != lang
+                    || !seen_files.insert(other)
+                {
+                    continue;
+                }
+                if seen_files.len() > 200 {
+                    break;
+                }
+                let text = fs::read_to_string(self.sources().path(other)).unwrap_or_default();
+                if contains_word(&text, sym) {
+                    callers.insert(other.to_string());
+                }
+            }
+        }
+        callers.len()
+    }
+
+    /// Compute Contract 5 (`risk_tier`, `elevation_reasons`, `verification_contract`),
+    /// IDEA-12 C1 (`suppressions`), and Contract 1 (`tool_ledger`) for the active `diff_impact`.
+    fn diff_risk_and_gates(
+        &mut self,
+        all_rows: &[Value],
+        guard_rows: &[Value],
+        run: &[String],
+    ) -> Vec<(crate::json::SharedStr, Value)> {
+        let every_path = std::mem::take(&mut self.diff_every_path);
+        let sections = std::mem::take(&mut self.diff_sections);
+        let untracked = std::mem::take(&mut self.diff_untracked);
+        let changed_units = std::mem::take(&mut self.diff_changed_units);
+
+        let mut untracked_contents: Vec<(String, String)> = Vec::new();
+        for rel in &untracked {
+            let p = self.project_dir.join(rel);
+            if let Ok(meta) = fs::metadata(&p) {
+                if meta.is_file() && meta.len() <= 512 * 1024 {
+                    if let Ok(text) = fs::read_to_string(&p) {
+                        untracked_contents.push((rel.clone(), text));
+                    }
+                }
+            }
+        }
+        let suppressions =
+            crate::gate_checks::scan_diff_suppressions(&sections, &untracked_contents);
+        let cycle_files = self.snapshot_cycle_files();
+
+        let untracked_map: HashMap<&str, &str> = untracked_contents
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let mut prepared: Vec<(String, f64, bool, usize, usize, Vec<String>)> =
+            Vec::with_capacity(every_path.len());
+        for path in &every_path {
+            let added_lines: Vec<String> = if let Some(sec) = sections.get(path) {
+                crate::gate_checks::added_lines_from_section(sec)
+                    .into_iter()
+                    .map(|(_, line)| line)
+                    .collect()
+            } else if let Some(text) = untracked_map.get(path.as_str()) {
+                text.lines().map(|l| l.to_string()).collect()
+            } else {
+                Vec::new()
+            };
+            let score = self.quick_file_risk_score(path);
+            let in_cycle = cycle_files.contains(path);
+            let (mut removed_pub, mut modified_pub) = (0usize, 0usize);
+            if extract::path_has_code_extension(path) && !looks_like_test(path) {
+                let sec = sections.get(path).map(|s| s.as_str()).unwrap_or("");
+                let units = changed_units.get(path).map(|v| v.as_slice()).unwrap_or(&[]);
+                if !sec.is_empty() || !units.is_empty() {
+                    let live = fs::read_to_string(self.project_dir.join(path)).unwrap_or_default();
+                    let (removed_syms, modified_syms) =
+                        crate::gate_checks::diff_public_symbols(path, sec, &live, units);
+                    for sym in removed_syms {
+                        if self.afferent_callers_for_symbol(path, &sym) > 0 {
+                            removed_pub += 1;
+                        }
+                    }
+                    for sym in modified_syms {
+                        if self.afferent_callers_for_symbol(path, &sym) > 0 {
+                            modified_pub += 1;
+                        }
+                    }
+                }
+            }
+            prepared.push((
+                path.clone(),
+                score,
+                in_cycle,
+                removed_pub,
+                modified_pub,
+                added_lines,
+            ));
+        }
+
+        let inputs: Vec<crate::risk_tier::FileRiskInput<'_>> = prepared
+            .iter()
+            .map(
+                |(path, score, in_cycle, rem, mod_pub, added)| crate::risk_tier::FileRiskInput {
+                    path: path.as_str(),
+                    risk_score: *score,
+                    in_import_cycle: *in_cycle,
+                    removed_public_with_callers: *rem,
+                    modified_public_with_callers: *mod_pub,
+                    added_lines: added.as_slice(),
+                },
+            )
+            .collect();
+        let impacted_test_files: BTreeSet<&str> = all_rows
+            .iter()
+            .chain(guard_rows.iter())
+            .filter_map(|r| r.get("file_path").and_then(|v| v.as_str()))
+            .filter(|f| !f.is_empty())
+            .collect();
+        let assessment = crate::risk_tier::assess_diff(&inputs, impacted_test_files.len(), run);
+
+        let mut ledger = Vec::new();
+        if every_path.is_empty() {
+            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                "chisel_diff_impact",
+                crate::gate_checks::ToolStatus::NotRun,
+                "no changed paths against diff base",
+            ));
+            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                "diff_suppression_guard",
+                crate::gate_checks::ToolStatus::NotRun,
+                "no changed files to scan",
+            ));
+        } else {
+            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                "chisel_diff_impact",
+                crate::gate_checks::ToolStatus::Pass,
+                format!(
+                    "assessed {} path(s), {} impacted test(s), risk_tier={}",
+                    every_path.len(),
+                    all_rows.len() + guard_rows.len(),
+                    assessment.risk_tier.as_str()
+                ),
+            ));
+            if suppressions.is_empty() {
+                ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                    "diff_suppression_guard",
+                    crate::gate_checks::ToolStatus::Pass,
+                    format!(
+                        "0 suppression directives across {} changed file(s)",
+                        every_path.len()
+                    ),
+                ));
+            } else {
+                let first = &suppressions[0];
+                ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                    "diff_suppression_guard",
+                    crate::gate_checks::ToolStatus::Fail,
+                    format!(
+                        "{} newly added suppression directive(s); first: {} at {}:{}",
+                        suppressions.len(),
+                        first.pattern,
+                        first.file,
+                        first.line
+                    ),
+                ));
+            }
+        }
+        if assessment.risk_tier == crate::risk_tier::RiskTier::R0 {
+            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                "probatio_mutate_diff",
+                crate::gate_checks::ToolStatus::NotRun,
+                "skipped per verification_contract (risk_tier=R0)",
+            ));
+        }
+
+        vec![
+            (
+                "risk_tier".into(),
+                Value::String(assessment.risk_tier.as_str().into()),
+            ),
+            (
+                "elevation_reasons".into(),
+                Value::Array(
+                    assessment
+                        .elevation_reasons
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ),
+            (
+                "verification_contract".into(),
+                assessment.verification_contract_value(),
+            ),
+            (
+                "suppressions".into(),
+                Value::Array(
+                    suppressions
+                        .iter()
+                        .map(crate::gate_checks::SuppressionHit::to_value)
+                        .collect(),
+                ),
+            ),
+            (
+                "tool_ledger".into(),
+                crate::gate_checks::ledger_to_value(&ledger),
+            ),
+        ]
+    }
+
     /// The `diff_impact` reply: rows that fit within `limit`, the guard tests folded per file
     /// (`guards`), and the commands to run both. Past the limit the reply stops before the tie
     /// that crosses it (rows of equal tier and score cannot be told apart, so listing some of
@@ -687,11 +1130,31 @@ impl Engine {
     /// how many tests, the best score, and a command for each group.
     pub(super) fn shape_diff_impact(&mut self, result: Value) -> Value {
         let guard_rows = std::mem::take(&mut self.guard_rows);
-        let Value::Array(rows) = result else {
-            return result;
+        let rows = match result {
+            Value::Array(rows) => rows,
+            Value::Object(mut pairs) => {
+                let status = pairs
+                    .iter()
+                    .find(|(k, _)| k == "status")
+                    .and_then(|(_, v)| v.as_str())
+                    .unwrap_or("");
+                if status == "no_changes" {
+                    pairs.extend(self.diff_risk_and_gates(&[], &[], &[]));
+                } else {
+                    self.diff_every_path.clear();
+                    self.diff_sections.clear();
+                    self.diff_untracked.clear();
+                    self.diff_changed_units.clear();
+                }
+                return Value::Object(pairs);
+            }
+            other => return other,
         };
         if rows.is_empty() && guard_rows.is_empty() {
-            return Value::Array(rows);
+            let mut pairs: Vec<(crate::json::SharedStr, Value)> =
+                vec![("items".into(), Value::Array(rows))];
+            pairs.extend(self.diff_risk_and_gates(&[], &[], &[]));
+            return Value::Object(pairs);
         }
         let mut crates = crate::cargo::Crates::new(&self.project_dir);
         let limit = self.diff_limit.max(1);
@@ -722,6 +1185,7 @@ impl Engine {
                 }
             }
         }
+        let all_rows = rows.clone();
         let mut items = rows;
         let rest = items.split_off(cut);
         let mut pairs: Vec<(crate::json::SharedStr, Value)> = Vec::new();
@@ -751,6 +1215,7 @@ impl Engine {
                 Value::Array(groups.into_iter().take(shown).collect()),
             ));
         }
+        let gate_pairs = self.diff_risk_and_gates(&all_rows, &guard_rows, &run);
         if !run.is_empty() {
             pairs.push((
                 "run".into(),
@@ -766,6 +1231,7 @@ impl Engine {
         if let Some(on_tree) = self.results_on_tree(&reached) {
             pairs.extend(on_tree);
         }
+        pairs.extend(gate_pairs);
         Value::Object(pairs)
     }
 

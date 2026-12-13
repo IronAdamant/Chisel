@@ -145,10 +145,66 @@ fn compacted(mut doc: chisel::json::Value, key: &str) -> chisel::json::Value {
     doc
 }
 
+/// Strip v0.28.0 Contract 5 risk-tier metadata after asserting its presence, so frozen 0.15.1
+/// oracle comparison remains exact.
+fn strip_risk_tier_fields(doc: &mut chisel::json::Value, rows_key: &str, top_level: bool) {
+    if top_level {
+        assert!(
+            matches!(
+                doc.get("risk_tier").and_then(|v| v.as_str()),
+                Some("R0" | "R1" | "R2")
+            ),
+            "missing risk_tier: {doc:?}"
+        );
+        assert!(doc
+            .get("elevation_reasons")
+            .and_then(|v| v.as_array())
+            .is_some());
+        assert!(doc
+            .get("verification_contract")
+            .and_then(|v| v.as_object())
+            .is_some());
+        if let Some(pairs) = doc.as_object_mut() {
+            pairs.retain(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "risk_tier" | "elevation_reasons" | "verification_contract"
+                )
+            });
+        }
+    }
+    if let Some(chisel::json::Value::Array(rows)) = doc.get_mut(rows_key) {
+        for row in rows.iter_mut() {
+            let tier = row.get("risk_tier").and_then(|v| v.as_str());
+            assert!(
+                matches!(tier, Some("R0" | "R1" | "R2")),
+                "missing per-file risk_tier: {row:?}"
+            );
+            if matches!(tier, Some("R1" | "R2")) {
+                assert!(
+                    row.get("elevation_reasons")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|a| !a.is_empty()),
+                    "missing non-empty elevation_reasons on elevated row: {row:?}"
+                );
+            } else if let Some(reasons) = row.get("elevation_reasons") {
+                assert!(
+                    reasons.as_array().is_some_and(|a| !a.is_empty()),
+                    "compacted R0 row must not emit empty elevation_reasons: {row:?}"
+                );
+            }
+            if let Some(pairs) = row.as_object_mut() {
+                pairs.retain(|(k, _)| !matches!(k.as_str(), "risk_tier" | "elevation_reasons"));
+            }
+        }
+    }
+}
+
 fn expect(actual: &str, fixture: &str) {
     let mut got = chisel::json::parse(actual.trim()).unwrap();
     // 0.24.0: diff_impact's rows sit under `items` beside `run`, the command that runs them
-    // (CHANGELOG 0.24.0). The rows themselves still match the oracle.
+    // (CHANGELOG 0.24.0). 0.28.0 adds Contract 5 risk_tier/verification_contract, suppressions,
+    // and Contract 1 tool_ledger. The rows themselves still match the oracle.
     if fixture == "diff-impact" {
         let run = got
             .get("run")
@@ -162,7 +218,32 @@ fn expect(actual: &str, fixture: &str) {
             )],
             "{actual}"
         );
+        assert!(
+            matches!(
+                got.get("risk_tier").and_then(|v| v.as_str()),
+                Some("R0" | "R1" | "R2")
+            ),
+            "{actual}"
+        );
+        assert!(
+            got.get("verification_contract")
+                .and_then(|v| v.as_object())
+                .is_some(),
+            "{actual}"
+        );
+        assert!(
+            got.get("tool_ledger").and_then(|v| v.as_array()).is_some(),
+            "{actual}"
+        );
+        assert!(
+            got.get("suppressions").and_then(|v| v.as_array()).is_some(),
+            "{actual}"
+        );
         got = got.get("items").cloned().unwrap_or(got);
+    } else if fixture == "risk-map" {
+        strip_risk_tier_fields(&mut got, "files", true);
+    } else if fixture == "triage" {
+        strip_risk_tier_fields(&mut got, "top_risk_files", false);
     }
     let want = match fixture {
         "risk-map" => compacted(frozen(fixture), "files"),

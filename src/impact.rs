@@ -315,7 +315,7 @@ pub fn score_file(inp: &RiskInputs) -> Value {
 }
 
 /// A risk row without the fields that carry no signal: null, zero, false, and empty lists or
-/// objects, at any depth. `file_path`, `risk_score` and `flakiness_trend` (0.0 is a flat trend) always stay. Ranking and `_meta` are
+/// objects, at any depth. `file_path`, `risk_score`, `risk_tier`, and `flakiness_trend` (0.0 is a flat trend) always stay. Ranking and `_meta` are
 /// computed from the full row first.
 pub fn compact_risk_row(row: &Value) -> Value {
     fn empty(v: &Value) -> bool {
@@ -337,6 +337,7 @@ pub fn compact_risk_row(row: &Value) -> Value {
                         let v = compact(v);
                         let keep = k == "file_path"
                             || k == "risk_score"
+                            || k == "risk_tier"
                             || k == "flakiness_trend"
                             || !empty(&v);
                         keep.then(|| (k.clone(), v))

@@ -49,7 +49,8 @@ chisel diff-impact --since main            # every change since main, committed 
 chisel diff-impact --worktree /path/to/wt  # the same, for another git worktree, from this checkout's snapshot
 chisel suggest-tests src/engine/analyze.rs # ranked tests for one file
 chisel triage                              # top risky files, untested code, stale tests
-chisel run -- pytest tests/                # run tests and record pass/fail
+chisel run -- pytest tests/                # run tests, enforce denominator honesty, and record pass/fail
+chisel warning-ceiling --scope lint --count 4 --json  # monotonic legacy warning burn-down ratchet
 chisel ready --json                        # one line: can Chisel answer here now, and what to run if not
 ```
 
@@ -57,17 +58,19 @@ chisel ready --json                        # one line: can Chisel answer here no
 
 ## MCP tools
 
+Chisel exposes **29 MCP tools** across **6 groups** (**22 read-only** tools carrying `readOnlyHint: true`; **21 exposed** in the default Mem-Harness profile with `locks`, `start_job`, and `optimize_storage` disabled).
+
 | Tool | Answers |
 |---|---|
 | `analyze`, `update` | Build or incrementally refresh the snapshot; they block until done (`waitSeconds` for an early `job_id`). `job_status` waits for a job and returns its result; `cancel_job` stops one; `start_job` starts one without waiting. |
-| `diff_impact` | Which tests do I need to run for what I just changed? Tests you changed first, then tests that call the changed functions and tests of their callers, ranked by how much of the change they reach. Guard tests and always-run rules come per test file in `guards`. `run` holds narrow commands. `since` covers committed work. Once results are recorded, `not_run_on_tree` lists the reached tests with no result on this tree. |
+| `diff_impact` | Which tests do I need to run for what I just changed? Tests you changed first, then tests that call the changed functions and tests of their callers (across Rust, C/C++, Python, TS/JS, and Go), ranked by how much of the change they reach. Guard tests and always-run rules come per test file in `guards`. `run` holds narrow commands. Also emits deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, `verification_contract`, diff-scoped `suppressions[]`, and a 5-state `tool_ledger`. `since` covers committed work. Once results are recorded, `not_run_on_tree` lists the reached tests with no result on this tree. |
 | `impact`, `suggest_tests` | Which tests cover these files, ranked? |
-| `triage`, `risk_map`, `test_gaps` | Where is risk: churn, coupling, coverage gaps, one-author code, flaky tests? |
+| `triage`, `risk_map`, `test_gaps` | Where is risk: churn, coupling, coverage gaps, one-author code, flaky tests, plus deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, and `verification_contract`? |
 | `churn`, `coupling`, `history` | How often does this change, and what changes with it? `coupling` with `branches` (CLI `--branches`): which files do two or more live branches change, since their merge-base with main (the files that conflict at every merge)? |
 | `ownership`, `who_reviews` | Who wrote it, and who maintains it now? |
 | `stale_tests` | Which tests point at code that no longer exists? |
 | `record_result`, `stats`, `optimize_storage` | Feed results back (with a failure's message and the OS; every result keeps the git tree it ran against, a pass the commit too, so a pass on uncommitted work still matches once that work is committed; the reply carries `evidence`, the pointer an Adsertio claim takes as it is; a failure opens an issue), read counts and which tests have not passed since a commit or never ran on an OS, compact the snapshot. |
-| `issues`, `issue`, `trace` | Which tests are failing, what probably broke them, and what fixed them before. |
+| `issues`, `issue`, `trace` | Which tests are failing (classified into 5 deterministic failure classes with `next_role` routing), what probably broke them, and what fixed them before. |
 | `acquire_file_lock` and five more lock tools | Advisory locks with a `purpose` note so parallel agents see who is editing what. |
 
 ## Tool groups

@@ -1,0 +1,480 @@
+//! Wave 2F (Chisel v0.28.0) failure-taxonomy, denominator-honesty, git-locks, and polyglot-caller tests:
+//! - Contract 4: 5-way failure taxonomy + deterministic next_role routing
+//! - IDEA-12 C2 + Contract 1: denominator honesty across 6 runners & 5-state tool_ledger
+//! - Bonus #18: GIT_OPTIONAL_LOCKS=0 + --no-optional-locks on git commands
+//! - 2.8.2: cross-file transitive callers for Python, TS/JS, and Go
+
+use chisel::engine::{classify_failure, FailureClass, NextRole};
+use chisel::gate_checks::ToolStatus;
+use chisel::json::{self, Value};
+use chisel::test_output::parse as parse_test_output;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn scratch(name: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!(
+        "chisel-tc-{name}-{t}-{}",
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_DATE", "2026-12-14T00:00:00+00:00")
+        .env("GIT_COMMITTER_DATE", "2026-12-14T00:00:00+00:00")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn chisel_run(dir: &Path, args: &[&str], stdin_data: &str) -> (i32, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chisel"))
+        .args(args)
+        .arg("--project-dir")
+        .arg(dir)
+        .current_dir(dir)
+        .env_remove("CHISEL_PROJECT_DIR")
+        .env_remove("CHISEL_STORAGE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(stdin_data.as_bytes());
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn write_files(dir: &Path, files: &[(&str, &str)]) {
+    for (rel, content) in files {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(p, content).unwrap();
+    }
+}
+
+fn init_git(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or("")
+}
+
+#[test]
+fn five_way_failure_taxonomy_and_routing() {
+    assert_eq!(
+        classify_failure("assertion `left == right` failed", "", false, 1, 0),
+        (FailureClass::DeterministicRegression, NextRole::Builder)
+    );
+    assert_eq!(
+        classify_failure("assertion `left == right` failed", "", false, 3, 0),
+        (FailureClass::DeterministicRegression, NextRole::Debugger)
+    );
+    assert_eq!(
+        classify_failure("connection reset by peer", "", false, 1, 0),
+        (FailureClass::IntermittentFlake, NextRole::Runner)
+    );
+    assert_eq!(
+        classify_failure("timed out waiting for lock", "", true, 3, 1),
+        (FailureClass::IntermittentFlake, NextRole::Debugger)
+    );
+    assert_eq!(
+        classify_failure(
+            "probatio: mutation survivor at src/a.rs:12",
+            "",
+            false,
+            1,
+            0
+        ),
+        (FailureClass::MutationSurvivor, NextRole::Builder)
+    );
+    assert_eq!(
+        classify_failure(
+            "p99 latency exceeded budget: 412ms > 200ms",
+            "",
+            false,
+            1,
+            0
+        ),
+        (FailureClass::SloRegression, NextRole::Debugger)
+    );
+    assert_eq!(
+        classify_failure(
+            "ModuleNotFoundError: No module named 'foo'",
+            "",
+            false,
+            1,
+            0
+        ),
+        (FailureClass::HarnessOrFixtureDefect, NextRole::Coordinator)
+    );
+
+    // End-to-end capture -> issue & issues expose failure_class and next_role.
+    let dir = scratch("taxonomy");
+    write_files(
+        &dir,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("calc.py", "def sub(a, b):\n    return a + b\n"),
+            (
+                "tests/test_calc.py",
+                "from calc import sub\ndef test_sub():\n    assert sub(5, 3) == 2\n",
+            ),
+        ],
+    );
+    init_git(&dir);
+    assert_eq!(chisel_run(&dir, &["analyze", "--json"], "").0, 0);
+    let fail_out =
+        "FAILED tests/test_calc.py::test_sub - AssertionError: assert 8 == 2\n=== 1 failed in 0.02s ===\n";
+    assert_eq!(
+        chisel_run(&dir, &["capture", "--command", "pytest"], fail_out).0,
+        0
+    );
+    let (_, i1_out, _) = chisel_run(&dir, &["issue", "I1", "--json"], "");
+    let i1 = json::parse(&i1_out).unwrap();
+    assert_eq!(
+        s(&i1, "failure_class"),
+        "deterministic_regression",
+        "{i1_out}"
+    );
+    assert_eq!(s(&i1, "next_role"), "builder", "{i1_out}");
+
+    // Passing on the exact same tree closes I1 as flaky -> intermittent_flake + runner.
+    let pass_out = "tests/test_calc.py::test_sub PASSED\n=== 1 passed in 0.01s ===\n";
+    assert_eq!(
+        chisel_run(&dir, &["capture", "--command", "pytest"], pass_out).0,
+        0
+    );
+    let (_, i1_after, _) = chisel_run(&dir, &["issue", "I1", "--json"], "");
+    let i1_flaky = json::parse(&i1_after).unwrap();
+    assert_eq!(
+        s(&i1_flaky, "failure_class"),
+        "intermittent_flake",
+        "{i1_after}"
+    );
+    assert_eq!(s(&i1_flaky, "next_role"), "runner", "{i1_after}");
+}
+
+#[test]
+fn denominator_honesty_across_six_runners_and_capture_json() {
+    let cases = [
+        (
+            "cargo zero",
+            "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured\n",
+            0u64,
+            0u64,
+            0u64,
+            true,
+        ),
+        (
+            "cargo ignored",
+            "running 2 tests\ntest a ... ok\ntest b ... ignored\ntest result: ok. 1 passed; 0 failed; 1 ignored\n",
+            1,
+            1,
+            1,
+            false,
+        ),
+        (
+            "pytest zero",
+            "collected 0 items\n=== no tests ran in 0.01s ===\n",
+            0,
+            0,
+            0,
+            true,
+        ),
+        (
+            "pytest skip",
+            "=== 2 passed, 1 skipped in 0.05s ===\n",
+            2,
+            2,
+            1,
+            false,
+        ),
+        (
+            "jest zero",
+            "No tests found, exiting with code 0\nTests: 0 total\n",
+            0,
+            0,
+            0,
+            true,
+        ),
+        (
+            "vitest zero",
+            "No test files found, exiting with code 0\n",
+            0,
+            0,
+            0,
+            true,
+        ),
+        (
+            "go zero",
+            "?\texample.com/demo/pkg\t[no test files]\n",
+            0,
+            0,
+            0,
+            true,
+        ),
+        (
+            "go skip",
+            "--- PASS: TestA (0.00s)\n--- SKIP: TestB (0.00s)\nok  \texample.com/demo/pkg\t0.01s\n",
+            1,
+            1,
+            1,
+            false,
+        ),
+        (
+            "node zero",
+            "TAP version 13\n# tests 0\n# pass 0\n# fail 0\n",
+            0,
+            0,
+            0,
+            true,
+        ),
+        (
+            "node skip",
+            "TAP version 13\nok 1 - a\nok 2 - b # SKIP\n# tests 2\n# pass 1\n# fail 0\n# skipped 1\n",
+            1,
+            1,
+            1,
+            false,
+        ),
+    ];
+    for (label, text, exp_exec, exp_pass, exp_skip, exp_zero) in cases {
+        let p = parse_test_output(text, None);
+        assert_eq!(
+            (p.executed, p.passed, p.skipped, p.zero_tests),
+            (exp_exec, exp_pass, exp_skip, exp_zero),
+            "{label}: {p:?}"
+        );
+        let entry = p.tool_ledger_entry(label, Some(0));
+        assert_eq!(
+            entry.status,
+            ToolStatus::Fail,
+            "{label} must fail closed: {entry:?}"
+        );
+    }
+
+    let clean = parse_test_output(
+        "running 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored\n",
+        None,
+    );
+    assert!(clean.denominator_honest());
+    assert_eq!(
+        clean.tool_ledger_entry("cargo test", Some(0)).status,
+        ToolStatus::Pass
+    );
+
+    let dir = scratch("denom");
+    write_files(
+        &dir,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("a.py", "def f():\n    return 1\n"),
+        ],
+    );
+    init_git(&dir);
+    let (code0, out0, _) = chisel_run(
+        &dir,
+        &["capture", "--json", "--command", "cargo test"],
+        "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored\n",
+    );
+    assert_eq!(code0, 1, "{out0}");
+    let j0 = json::parse(&out0).unwrap();
+    assert_eq!(j0.get("zero_tests").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        s(
+            &j0.get("tool_ledger").unwrap().as_array().unwrap()[0],
+            "status"
+        ),
+        "FAIL"
+    );
+}
+
+#[test]
+fn git_runner_sets_no_optional_locks() {
+    let cmd = chisel::git::real_git_command(".", &["status"]);
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args.first().map(String::as_str),
+        Some("--no-optional-locks")
+    );
+    let envs: Vec<(String, Option<String>)> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|x| x.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert!(
+        envs.iter()
+            .any(|(k, v)| k == "GIT_OPTIONAL_LOCKS" && v.as_deref() == Some("0")),
+        "{envs:?}"
+    );
+}
+
+#[test]
+fn polyglot_cross_file_transitive_callers_python_ts_go() {
+    // 1. Python: aliased cross-file import + unrelated module isolation.
+    let py = scratch("py-callers");
+    write_files(
+        &py,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("pkg/core.py", "def compute(x):\n    return x + 1\n"),
+            (
+                "pkg/service.py",
+                "from pkg.core import compute as calc\n\ndef run_service(x):\n    return calc(x) * 2\n",
+            ),
+            (
+                "pkg/unrelated.py",
+                "def compute(x):\n    return x\n\ndef other(x):\n    return compute(x)\n",
+            ),
+            (
+                "tests/test_service.py",
+                "from pkg.service import run_service\n\ndef test_run():\n    assert run_service(2) == 6\n",
+            ),
+            (
+                "tests/test_unrelated.py",
+                "from pkg.unrelated import other\n\ndef test_other():\n    assert other(2) == 2\n",
+            ),
+        ],
+    );
+    init_git(&py);
+    assert_eq!(chisel_run(&py, &["analyze", "--json"], "").0, 0);
+    fs::write(
+        py.join("pkg/core.py"),
+        "def compute(x):\n    return x + 2\n",
+    )
+    .unwrap();
+    let (c, out, err) = chisel_run(&py, &["diff-impact", "--depth", "2", "--json"], "");
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("tests/test_service.py:test_run"), "{out}");
+    assert!(!out.contains("tests/test_unrelated.py:test_other"), "{out}");
+
+    // 2. TypeScript: relative import across modules.
+    let ts = scratch("ts-callers");
+    write_files(
+        &ts,
+        &[
+            (".gitignore", ".chisel/\n"),
+            (
+                "src/math.ts",
+                "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+            ),
+            (
+                "src/calc.ts",
+                "import { add } from './math';\n\nexport function total(x: number): number {\n  return add(x, 10);\n}\n",
+            ),
+            (
+                "tests/calc.test.ts",
+                "import { total } from '../src/calc';\n\ntest('totals', () => {\n  expect(total(1)).toBe(11);\n});\n",
+            ),
+        ],
+    );
+    init_git(&ts);
+    assert_eq!(chisel_run(&ts, &["analyze", "--json"], "").0, 0);
+    fs::write(
+        ts.join("src/math.ts"),
+        "export function add(a: number, b: number): number {\n  return a + b + 0;\n}\n",
+    )
+    .unwrap();
+    let (c, out, err) = chisel_run(&ts, &["diff-impact", "--depth", "2", "--json"], "");
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("tests/calc.test.ts:totals"), "{out}");
+
+    // 3. Go: cross-package exported caller + unexported cross-package isolation.
+    let go = scratch("go-callers");
+    write_files(
+        &go,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+            (
+                "pkg/math/math.go",
+                "package math\n\nfunc helper(x int) int {\n\treturn x + 1\n}\n\nfunc Add(x int) int {\n\treturn helper(x)\n}\n",
+            ),
+            (
+                "pkg/app/app.go",
+                "package app\n\nimport \"example.com/demo/pkg/math\"\n\nfunc Compute(x int) int {\n\treturn math.Add(x)\n}\n",
+            ),
+            (
+                "pkg/app/app_test.go",
+                "package app\n\nimport \"testing\"\n\nfunc TestCompute(t *testing.T) {\n\tif Compute(1) != 2 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n",
+            ),
+            (
+                "pkg/other/other.go",
+                "package other\n\nfunc helper(x int) int {\n\treturn x\n}\n\nfunc Local(x int) int {\n\treturn helper(x)\n}\n",
+            ),
+            (
+                "pkg/other/other_test.go",
+                "package other\n\nimport \"testing\"\n\nfunc TestLocal(t *testing.T) {\n\tif Local(1) != 1 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n",
+            ),
+        ],
+    );
+    init_git(&go);
+    assert_eq!(chisel_run(&go, &["analyze", "--json"], "").0, 0);
+    // Changing exported math.Add reaches pkg/app/app_test.go:TestCompute via pkg/app/app.go:Compute.
+    fs::write(
+        go.join("pkg/math/math.go"),
+        "package math\n\nfunc helper(x int) int {\n\treturn x + 1\n}\n\nfunc Add(x int) int {\n\treturn helper(x) + 0\n}\n",
+    )
+    .unwrap();
+    let (c, out, err) = chisel_run(&go, &["diff-impact", "--depth", "2", "--json"], "");
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("TestCompute"), "{out}");
+    assert!(!out.contains("TestLocal"), "{out}");
+    // Changing unexported math.helper reaches TestCompute via math.Add -> app.Compute at depth 3,
+    // and must NOT cross-match pkg/other/other.go's unexported helper -> TestLocal.
+    fs::write(
+        go.join("pkg/math/math.go"),
+        "package math\n\nfunc helper(x int) int {\n\treturn x + 2\n}\n\nfunc Add(x int) int {\n\treturn helper(x)\n}\n",
+    )
+    .unwrap();
+    let (c, out, err) = chisel_run(&go, &["diff-impact", "--depth", "3", "--json"], "");
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("TestCompute"), "{out}");
+    assert!(!out.contains("TestLocal"), "{out}");
+}

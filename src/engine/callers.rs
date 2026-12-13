@@ -221,6 +221,7 @@ impl Engine {
             for (file, name, ids, reaches, owners, reaches_file) in &frontier {
                 let lang = extract::detect_language(file);
                 let narrowing = matches!(lang, Some("rust" | "c" | "cpp"));
+                let polyglot = super::polyglot_callers::is_polyglot(lang);
                 let rust = lang == Some("rust");
                 let candidates: Vec<&str> = if narrowing {
                     let own = crates.crate_of(file);
@@ -250,12 +251,35 @@ impl Engine {
                         .collect();
                     c.sort_by_cached_key(|f| (*f != file.as_str(), crates.crate_of(f) != own));
                     c
+                } else if polyglot {
+                    let mut c: Vec<&str> = funcs
+                        .keys()
+                        .copied()
+                        .filter(|f| {
+                            super::polyglot_callers::same_polyglot_family(
+                                extract::detect_language(f),
+                                lang,
+                            )
+                        })
+                        .collect();
+                    c.sort_by_cached_key(|f| *f != file.as_str());
+                    c
                 } else {
                     funcs
                         .keys()
                         .copied()
                         .filter(|f| *f == file.as_str())
                         .collect()
+                };
+                let target_text_owned = if polyglot {
+                    texts
+                        .entry(file_key(&funcs, file))
+                        .or_insert_with(|| {
+                            fs::read_to_string(sources.path(file)).unwrap_or_default()
+                        })
+                        .clone()
+                } else {
+                    String::new()
                 };
                 let mut found: Vec<(String, String, usize)> = Vec::new();
                 let matched = by_name.get(name.as_str()).cloned().unwrap_or_default();
@@ -303,6 +327,51 @@ impl Engine {
                     let text = texts.entry(cand).or_insert_with(|| {
                         fs::read_to_string(sources.path(cand)).unwrap_or_default()
                     });
+                    if polyglot {
+                        let lang_str = lang.unwrap_or("");
+                        let bare = name.rsplit('.').next().unwrap_or(name.as_str());
+                        let binding = super::polyglot_callers::resolve_polyglot_binding(
+                            cand,
+                            text,
+                            file,
+                            &target_text_owned,
+                            bare,
+                            lang_str,
+                        );
+                        if !binding.reachable {
+                            continue;
+                        }
+                        let call_names = binding.call_names(bare);
+                        if !call_names.iter().any(|cn| text.contains(cn)) {
+                            continue;
+                        }
+                        let lines: Vec<&str> = text.lines().collect();
+                        for u in funcs.get(cand).into_iter().flatten() {
+                            if ids.iter().any(|i| i == u.id) || u.end < u.start {
+                                continue;
+                            }
+                            let body = lines
+                                .iter()
+                                .skip(u.start - 1)
+                                .take(u.end + 1 - u.start)
+                                .copied()
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if !call_names.iter().any(|cn| body.contains(cn)) {
+                                continue;
+                            }
+                            if !super::polyglot_callers::polyglot_body_calls_target(
+                                &body, lang_str, bare, &binding,
+                            ) {
+                                continue;
+                            }
+                            found.push((u.id.to_string(), u.name.to_string(), u.start));
+                            if found.len() > MAX_CALLERS_PER_FUNCTION {
+                                break 'files;
+                            }
+                        }
+                        continue;
+                    }
                     if !text.contains(name.as_str()) {
                         continue;
                     }

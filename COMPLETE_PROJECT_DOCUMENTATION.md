@@ -1,6 +1,6 @@
 # Chisel
 
-Updated: 2026-11-15.
+Updated: 2026-12-14 (v0.28.0).
 
 Purpose: inventory of this repository. The program you run is the Rust binary from `src/`. Read `AGENTS.md` for calls and `ARCHITECTURE.md` for how the pieces fit.
 
@@ -46,6 +46,12 @@ Status values: `no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `er
 | `src/engine/analyze.rs` | `analyze` and `update`. |
 | `src/engine/query.rs` | Read tools. |
 | `src/engine/locks.rs` | Advisory locks. |
+| `src/engine/callers.rs` | Transitive cross-file caller graph (Rust, C/C++, Python, TS/JS, Go). |
+| `src/engine/polyglot_callers.rs` | Polyglot import/package binding and call-site matcher (Python, TS/JS, Go). |
+| `src/engine/issues.rs` | Issue capture, deduplication, 5-way failure taxonomy and `next_role` routing. |
+| `src/engine/selection.rs` | `diff_impact` shaping, guards, run commands, risk-tier & suppression integration. |
+| `src/risk_tier.rs` | Contract 5 deterministic `R0`/`R1`/`R2` blast-radius risk-tier and `verification_contract`. |
+| `src/gate_checks.rs` | Contract 1 5-state `tool_ledger`, diff-scoped suppression guard, and monotonic warning ceilings. |
 | `src/extract/mod.rs` | Scanner entry. |
 | `src/extract/python.rs` | Python units. |
 | `src/extract/brace.rs` | Brace languages, including Rust `#[test]`. |
@@ -74,6 +80,8 @@ Status values: `no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `er
 | `tests/extract_parity.rs` | Language fixtures, including Rust `#[test]` unit types. |
 | `tests/durability.rs` | Snapshot publish under a killed writer. |
 | `tests/rust_layout.rs` | Cargo layout fixture and a dogfood run on this repo. |
+| `tests/risk_tier_and_gates.rs` | Wave 2F contract tests: R0/R1/R2 risk-tier, #107 gitleaks, #103 warning ceilings, diff suppressions, and README/catalog doc parity. |
+| `tests/taxonomy_and_callers.rs` | Wave 2F contract tests: 5-way failure taxonomy, denominator honesty across 6 runners, git lock flags, and polyglot cross-file callers. |
 | `tests/fixtures/oracle/` | Frozen JSON for the Python-era oracle. |
 | `tests/fixtures/languages/` | Small samples per language. |
 | `tests/fixtures/rust_crate/` | `src/lib.rs`, `src/a.rs`, `tests/a.rs`, and a `Cargo.toml`. |

@@ -466,6 +466,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("migrate", "migrate [chisel.db]", "Copy test results from a legacy SQLite chisel.db into .chisel/store."),
     ("ready", "ready [--json]", "Can Chisel answer here now? One line: ready, state (ready, stale, empty, missing, building,
   damaged), a summary of counts and the call that makes it ready. Reads counters only; exits 0."),
+    ("warning-ceiling", "warning-ceiling [--scope NAME] [--count N] [--json]", "Monotonic legacy warning burn-down gate: initializes ceiling if absent, ratchets down on\n  reduction, and exits 1 when observed warnings exceed the prior ceiling (reads stdin if --count omitted)."),
     ("help", "help [COMMAND]", "The command list, or one command's flags."),
 ];
 

@@ -483,7 +483,11 @@ impl Surface {
                 a
             } else {
                 let g = project.join("GEMINI.md");
-                if g.is_file() { g } else { a }
+                if g.is_file() {
+                    g
+                } else {
+                    a
+                }
             }
         };
         let mut surface = Surface {

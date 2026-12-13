@@ -69,22 +69,27 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
         .filter(|t| !t.is_empty());
     // Results and issues are written together, as the PostToolUse hook writes them: one
     // snapshot flush per run.
+    let cmd_str = args.test_command.join(" ");
     let parsed = crate::test_output::parse(
         jest_text.as_deref().unwrap_or(&combined),
         Some(&args.project_dir),
     );
+    let mut recorded_count: Option<usize> = None;
+    let mut fallback_rows = 0usize;
     if !parsed.outcomes.is_empty() {
         let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
-        let summary = engine.capture(&parsed, &args.test_command.join(" "), true)?;
-        println!("\n[chisel] Recorded {} test result(s)", summary.recorded);
-        if let Some(line) = summary.line() {
-            println!("[chisel] {line}");
+        let summary = engine.capture(&parsed, &cmd_str, true)?;
+        recorded_count = Some(summary.recorded);
+        if !args.json {
+            println!("\n[chisel] Recorded {} test result(s)", summary.recorded);
+            if let Some(line) = summary.line() {
+                println!("[chisel] {line}");
+            }
         }
     } else if framework != "pytest" && framework != "jest" {
-        println!(
-            "
-[chisel] No test results parsed from output"
-        );
+        if !args.json {
+            println!("\n[chisel] No test results parsed from output");
+        }
     } else {
         // Output the issue parser does not read (an unusual pytest plugin, say): results only.
         let rows = if framework == "jest" {
@@ -95,18 +100,36 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
         } else {
             combined.lines().filter_map(parse_pytest_line).collect()
         };
+        fallback_rows = rows.len();
         if rows.is_empty() {
-            println!("\n[chisel] No test results parsed from output");
+            if !args.json {
+                println!("\n[chisel] No test results parsed from output");
+            }
         } else {
             Engine::open(&args.project_dir, args.storage_dir.as_deref())?
                 .record_results_batch(&rows)?;
-            println!("\n[chisel] Recorded {} test result(s)", rows.len());
+            recorded_count = Some(rows.len());
+            if !args.json {
+                println!("\n[chisel] Recorded {} test result(s)", rows.len());
+            }
         }
     }
     if let Some(path) = jest_file {
         let _ = std::fs::remove_file(path);
     }
-    Ok(code)
+    // Fail closed under IDEA-12 C2 when zero tests executed even if the runner returned 0.
+    let zero_violation = parsed.zero_tests && fallback_rows == 0;
+    let effective_code = if code == 0 && zero_violation { 1 } else { code };
+    if args.json {
+        let report = parsed.capture_report_json(&cmd_str, Some(effective_code), recorded_count);
+        println!(
+            "{}",
+            json::to_string_pretty(&report).map_err(|e| e.message)?
+        );
+    } else if zero_violation {
+        println!("[chisel] FAIL: 0 tests executed (denominator honesty violation)");
+    }
+    Ok(effective_code)
 }
 
 fn stream_pipe(pipe: &mut impl Read, out: &mut impl Write, buf: &Mutex<Vec<u8>>) {

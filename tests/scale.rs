@@ -1801,7 +1801,36 @@ fn feature_branch_co_change_feeds_risk_and_matches_python() {
         "{}",
         String::from_utf8_lossy(&risk.stderr)
     );
-    let got = chisel::json::parse(&String::from_utf8_lossy(&risk.stdout)).unwrap();
+    let mut got = chisel::json::parse(&String::from_utf8_lossy(&risk.stdout)).unwrap();
+    // 0.28.0 Contract 5 adds risk_tier, elevation_reasons, verification_contract; verify and strip
+    // before comparing against the frozen 0.15.1 oracle fixture.
+    assert!(matches!(
+        got.get("risk_tier").and_then(|v| v.as_str()),
+        Some("R0" | "R1" | "R2")
+    ));
+    assert!(got
+        .get("verification_contract")
+        .and_then(|v| v.as_object())
+        .is_some());
+    if let Some(pairs) = got.as_object_mut() {
+        pairs.retain(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "risk_tier" | "elevation_reasons" | "verification_contract"
+            )
+        });
+    }
+    if let Some(chisel::json::Value::Array(rows)) = got.get_mut("files") {
+        for row in rows.iter_mut() {
+            assert!(matches!(
+                row.get("risk_tier").and_then(|v| v.as_str()),
+                Some("R0" | "R1" | "R2")
+            ));
+            if let Some(pairs) = row.as_object_mut() {
+                pairs.retain(|(k, _)| !matches!(k.as_str(), "risk_tier" | "elevation_reasons"));
+            }
+        }
+    }
     let mut want =
         chisel::json::parse(include_str!("fixtures/oracle/feature-risk-map.json")).unwrap();
     if let Some(chisel::json::Value::Array(rows)) = want.get_mut("files") {

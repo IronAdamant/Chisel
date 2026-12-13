@@ -361,9 +361,9 @@ pub fn call_sites(text: &str) -> HashMap<String, CallSite> {
             continue;
         }
         let before = skip_ws_back(bytes, start);
-        // `fn name(` is a definition.
+        // `fn name(`, `def name(`, `func name(`, `function name(` are definitions, not calls.
         if let Some(w) = ident_before(bytes, before) {
-            if &text[w..before] == "fn" {
+            if matches!(&text[w..before], "fn" | "def" | "func" | "function") {
                 continue;
             }
         }

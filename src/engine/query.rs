@@ -437,10 +437,55 @@ impl Engine {
                     .insert(to.to_string());
             }
         }
-        meta.insert(
-            "cycles",
-            Value::Array(impact::import_cycles(&scored_paths, &directed)),
-        );
+        let cycles = impact::import_cycles(&scored_paths, &directed);
+        let cycle_files: BTreeSet<String> = cycles
+            .iter()
+            .filter_map(|c| c.get("files").and_then(|v| v.as_array()))
+            .flatten()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+        let empty_added: Vec<String> = Vec::new();
+        let mut risk_inputs_meta: Vec<(String, f64, bool)> = Vec::with_capacity(scored.len());
+        for row in &mut scored {
+            let path = row
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let score = row
+                .get("risk_score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let in_cycle = cycle_files.contains(&path);
+            let input = crate::risk_tier::FileRiskInput {
+                path: &path,
+                risk_score: score,
+                in_import_cycle: in_cycle,
+                removed_public_with_callers: 0,
+                modified_public_with_callers: 0,
+                added_lines: &empty_added,
+            };
+            let (tier, reasons) = crate::risk_tier::assess_file(&input);
+            row.insert("risk_tier", Value::String(tier.as_str().into()));
+            row.insert(
+                "elevation_reasons",
+                Value::Array(reasons.into_iter().map(Value::String).collect()),
+            );
+            risk_inputs_meta.push((path, score, in_cycle));
+        }
+        let risk_inputs: Vec<crate::risk_tier::FileRiskInput<'_>> = risk_inputs_meta
+            .iter()
+            .map(|(path, score, in_cycle)| crate::risk_tier::FileRiskInput {
+                path: path.as_str(),
+                risk_score: *score,
+                in_import_cycle: *in_cycle,
+                removed_public_with_callers: 0,
+                modified_public_with_callers: 0,
+                added_lines: &empty_added,
+            })
+            .collect();
+        let assessment = crate::risk_tier::assess_risk_map(&risk_inputs);
+        meta.insert("cycles", Value::Array(cycles));
         let locks = self.active_locks();
         if !locks.is_empty() {
             let lock_map: BTreeMap<String, String> = locks
@@ -489,6 +534,25 @@ impl Engine {
         Ok(Value::object(vec![
             ("files".into(), Value::Array(scored)),
             ("_meta".into(), meta),
+            (
+                "risk_tier".into(),
+                Value::String(assessment.risk_tier.as_str().into()),
+            ),
+            (
+                "elevation_reasons".into(),
+                Value::Array(
+                    assessment
+                        .elevation_reasons
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ),
+            (
+                "verification_contract".into(),
+                assessment.verification_contract_value(),
+            ),
         ]))
     }
 
@@ -543,6 +607,10 @@ impl Engine {
     }
 
     pub fn diff_impact(&mut self) -> Result<Value, String> {
+        self.diff_every_path.clear();
+        self.diff_sections.clear();
+        self.diff_untracked.clear();
+        self.diff_changed_units.clear();
         if !self.shards.is_empty() {
             return self.aggregate_diff_impact();
         }
@@ -660,6 +728,13 @@ impl Engine {
         every_path.sort();
         every_path.dedup();
         self.diff_paths = every_path.len();
+        self.diff_every_path = every_path.clone();
+        self.diff_untracked = untracked
+            .iter()
+            .filter(|p| !p.starts_with(".chisel/"))
+            .cloned()
+            .collect();
+        self.diff_sections = all_functions.clone();
         let known: BTreeSet<String> = self
             .store
             .array("file_hashes")
@@ -770,6 +845,7 @@ impl Engine {
             }
             functions.insert(f, names);
         }
+        self.diff_changed_units = functions.clone();
         // An untracked file is new as a whole: its tests are changed tests.
         for t in self.store.rows("test_units") {
             if t.get("file_path")
@@ -2321,6 +2397,46 @@ impl Engine {
                 })
         });
         let _ = impact::apply_reweighting(&mut files);
+        let empty_added: Vec<String> = Vec::new();
+        let mut risk_meta: Vec<(String, f64)> = Vec::with_capacity(files.len());
+        for row in &mut files {
+            let path = row
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let score = row
+                .get("risk_score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let input = crate::risk_tier::FileRiskInput {
+                path: &path,
+                risk_score: score,
+                in_import_cycle: false,
+                removed_public_with_callers: 0,
+                modified_public_with_callers: 0,
+                added_lines: &empty_added,
+            };
+            let (tier, reasons) = crate::risk_tier::assess_file(&input);
+            row.insert("risk_tier", Value::String(tier.as_str().into()));
+            row.insert(
+                "elevation_reasons",
+                Value::Array(reasons.into_iter().map(Value::String).collect()),
+            );
+            risk_meta.push((path, score));
+        }
+        let inputs: Vec<crate::risk_tier::FileRiskInput<'_>> = risk_meta
+            .iter()
+            .map(|(path, score)| crate::risk_tier::FileRiskInput {
+                path: path.as_str(),
+                risk_score: *score,
+                in_import_cycle: false,
+                removed_public_with_callers: 0,
+                modified_public_with_callers: 0,
+                added_lines: &empty_added,
+            })
+            .collect();
+        let assessment = crate::risk_tier::assess_risk_map(&inputs);
         Ok(Value::object(vec![
             ("files".into(), Value::Array(files)),
             (
@@ -2329,6 +2445,25 @@ impl Engine {
                     "cross_shard_test_edges".into(),
                     Value::Int(self.store.array_len("test_edges") as i64),
                 )]),
+            ),
+            (
+                "risk_tier".into(),
+                Value::String(assessment.risk_tier.as_str().into()),
+            ),
+            (
+                "elevation_reasons".into(),
+                Value::Array(
+                    assessment
+                        .elevation_reasons
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ),
+            (
+                "verification_contract".into(),
+                assessment.verification_contract_value(),
             ),
         ]))
     }
@@ -2429,9 +2564,25 @@ impl Engine {
                 ))
             }
         };
-        let untracked_code: BTreeSet<String> = git
+        let untracked_all: Vec<String> = git
             .untracked()
             .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !p.starts_with(".chisel/"))
+            .collect();
+        let mut every_path: Vec<String> = diff_files
+            .iter()
+            .chain(untracked_all.iter())
+            .filter(|p| !p.starts_with(".chisel/"))
+            .cloned()
+            .collect();
+        every_path.sort();
+        every_path.dedup();
+        self.diff_paths = every_path.len();
+        self.diff_every_path = every_path;
+        self.diff_untracked = untracked_all.clone();
+        self.diff_sections = git.changed_sections(&diff_ref).unwrap_or_default();
+        let untracked_code: BTreeSet<String> = untracked_all
             .into_iter()
             .filter(|p| extract::path_has_code_extension(p))
             .collect();
@@ -2948,6 +3099,10 @@ impl Engine {
                 .unwrap_or(DEFAULT_AUTO_UPDATE_LIMIT),
         };
         self.guard_rows.clear();
+        self.diff_every_path.clear();
+        self.diff_sections.clear();
+        self.diff_untracked.clear();
+        self.diff_changed_units.clear();
         self.diff_limit = args
             .get("limit")
             .and_then(|v| v.as_i64())
@@ -3193,6 +3348,10 @@ impl Engine {
         }
         self.reply_meta.clear();
         self.guard_rows.clear();
+        self.diff_every_path.clear();
+        self.diff_sections.clear();
+        self.diff_untracked.clear();
+        self.diff_changed_units.clear();
         let again = self.diff_impact()?;
         self.reply_meta.push(("auto_updated".into(), missing));
         Ok(again)
@@ -3687,7 +3846,15 @@ impl Engine {
                 .collect();
             if let Some(path) = checked_out.get(branch) {
                 let out = std::process::Command::new("git")
-                    .args(["diff", "--name-only", "--no-renames", "HEAD", "--"])
+                    .env("GIT_OPTIONAL_LOCKS", "0")
+                    .args([
+                        "--no-optional-locks",
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "HEAD",
+                        "--",
+                    ])
                     .current_dir(path)
                     .output();
                 if let Ok(out) = out {

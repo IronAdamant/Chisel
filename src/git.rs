@@ -9,9 +9,13 @@ use std::sync::Arc;
 pub fn index_file_runner(index: std::path::PathBuf) -> GitRunner {
     Arc::new(move |repo, args| {
         let mut cmd = Command::new("git");
-        cmd.args(args)
+        cmd.arg("--no-optional-locks")
+            .args(args)
             .current_dir(repo)
-            .env("GIT_INDEX_FILE", &index);
+            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null());
         cmd.output()
     })
 }
@@ -19,12 +23,21 @@ pub fn index_file_runner(index: std::path::PathBuf) -> GitRunner {
 /// `repo_dir` plus the argument list. Tests wrap this to count spawns and still call git.
 pub type GitRunner = Arc<dyn Fn(&str, &[&str]) -> Result<Output, std::io::Error> + Send + Sync>;
 
+/// Read-only git command builder with optional locks disabled (`GIT_OPTIONAL_LOCKS=0` and
+/// `--no-optional-locks`) so concurrent agents never contend on `.git/index.lock`.
+pub fn real_git_command(repo: &str, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("--no-optional-locks")
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    cmd
+}
+
 pub fn real_git_runner() -> GitRunner {
-    Arc::new(|repo, args| {
-        let mut cmd = Command::new("git");
-        cmd.args(args).current_dir(repo);
-        cmd.output()
-    })
+    Arc::new(|repo, args| real_git_command(repo, args).output())
 }
 
 #[derive(Clone, Debug)]
@@ -685,6 +698,7 @@ pub fn worktree_tree(project: &std::path::Path, exclude: &[String]) -> Option<Wo
     let found = git(
         None,
         &[
+            "--no-optional-locks",
             "rev-parse",
             "--git-path",
             "index",

@@ -14,6 +14,187 @@ const MAX_ISSUES: usize = 300;
 const ERROR_CHARS: usize = 200;
 const SUSPECTS: usize = 3;
 
+/// Contract 4 exact 5-way failure taxonomy (PA-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FailureClass {
+    DeterministicRegression,
+    IntermittentFlake,
+    MutationSurvivor,
+    SloRegression,
+    HarnessOrFixtureDefect,
+}
+
+impl FailureClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DeterministicRegression => "deterministic_regression",
+            Self::IntermittentFlake => "intermittent_flake",
+            Self::MutationSurvivor => "mutation_survivor",
+            Self::SloRegression => "slo_regression",
+            Self::HarnessOrFixtureDefect => "harness_or_fixture_defect",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "deterministic_regression" => Some(Self::DeterministicRegression),
+            "intermittent_flake" => Some(Self::IntermittentFlake),
+            "mutation_survivor" => Some(Self::MutationSurvivor),
+            "slo_regression" => Some(Self::SloRegression),
+            "harness_or_fixture_defect" => Some(Self::HarnessOrFixtureDefect),
+            _ => None,
+        }
+    }
+}
+
+/// Contract 4 deterministic 5-role handoff routing enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextRole {
+    Builder,
+    Runner,
+    Debugger,
+    Coordinator,
+    Human,
+}
+
+impl NextRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builder => "builder",
+            Self::Runner => "runner",
+            Self::Debugger => "debugger",
+            Self::Coordinator => "coordinator",
+            Self::Human => "human",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "builder" => Some(Self::Builder),
+            "runner" => Some(Self::Runner),
+            "debugger" => Some(Self::Debugger),
+            "coordinator" => Some(Self::Coordinator),
+            "human" => Some(Self::Human),
+            _ => None,
+        }
+    }
+}
+
+/// Classify a test failure into Contract 4's exact 5-way failure taxonomy and deterministic
+/// `next_role` routing without model involvement.
+pub fn classify_failure(
+    message: &str,
+    excerpt: &str,
+    flaky: bool,
+    count: i64,
+    reopened: i64,
+) -> (FailureClass, NextRole) {
+    let combined = format!("{message}\n{excerpt}").to_ascii_lowercase();
+    let persistent_flake = reopened >= 1 || count >= 3;
+    if flaky
+        || [
+            "timed out",
+            "timeout",
+            "deadline exceeded",
+            "data race",
+            "race detected",
+            "connection reset",
+            "econnreset",
+            "flaky",
+            "intermittent",
+        ]
+        .iter()
+        .any(|k| combined.contains(k))
+    {
+        let role = if persistent_flake {
+            NextRole::Debugger
+        } else {
+            NextRole::Runner
+        };
+        return (FailureClass::IntermittentFlake, role);
+    }
+    if [
+        "mutation survivor",
+        "mutant survived",
+        "surviving mutant",
+        "testscannotfail",
+        "hollow test",
+        "probatio",
+    ]
+    .iter()
+    .any(|k| combined.contains(k))
+    {
+        return (FailureClass::MutationSurvivor, NextRole::Builder);
+    }
+    if [
+        "slo",
+        "latency",
+        "p95",
+        "p99",
+        "throughput",
+        "budget exceeded",
+        "exceeded budget",
+        "memory limit",
+        "out of memory",
+        "perf regression",
+        "benchmark regression",
+    ]
+    .iter()
+    .any(|k| combined.contains(k))
+        || (combined.contains("took ") && combined.contains("ms") && combined.contains("budget"))
+    {
+        return (FailureClass::SloRegression, NextRole::Debugger);
+    }
+    if [
+        "fixture",
+        "no such file or directory",
+        "cannot find module",
+        "modulenotfounderror",
+        "importerror",
+        "command not found",
+        "not found on path",
+        "permission denied",
+        "missing env",
+        "environment variable",
+        "harness",
+        "enoent",
+        "failed to spawn",
+        "configuration error",
+        "0 tests executed",
+    ]
+    .iter()
+    .any(|k| combined.contains(k))
+    {
+        return (FailureClass::HarnessOrFixtureDefect, NextRole::Coordinator);
+    }
+    let role = if count >= 3 || reopened >= 2 {
+        NextRole::Debugger
+    } else {
+        NextRole::Builder
+    };
+    (FailureClass::DeterministicRegression, role)
+}
+
+fn issue_classification(i: &Value) -> (FailureClass, NextRole) {
+    if let (Some(fc), Some(nr)) = (
+        i.get("failure_class")
+            .and_then(|v| v.as_str())
+            .and_then(FailureClass::parse),
+        i.get("next_role")
+            .and_then(|v| v.as_str())
+            .and_then(NextRole::parse),
+    ) {
+        return (fc, nr);
+    }
+    classify_failure(
+        &s(i, "error"),
+        &s(i, "excerpt"),
+        i.get("flaky").and_then(|v| v.as_bool()) == Some(true),
+        i.get("count").and_then(|v| v.as_i64()).unwrap_or(1),
+        i.get("reopened").and_then(|v| v.as_i64()).unwrap_or(0),
+    )
+}
+
 /// What one capture changed, for the one-line report.
 #[derive(Debug, Default)]
 pub struct CaptureSummary {
@@ -931,6 +1112,17 @@ impl Engine {
                 && issue.get("last_tree").and_then(|v| v.as_str()) == Some(tree_id.as_str());
             if same_tree || commit.starts_with("none") {
                 issue.insert("flaky", Value::Bool(true));
+                let count = issue.get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+                let reopened = issue.get("reopened").and_then(|v| v.as_i64()).unwrap_or(0);
+                let (fc, nr) = classify_failure(
+                    &s(issue, "error"),
+                    &s(issue, "excerpt"),
+                    true,
+                    count,
+                    reopened,
+                );
+                issue.insert("failure_class", Value::String(fc.as_str().into()));
+                issue.insert("next_role", Value::String(nr.as_str().into()));
             }
             issue.insert("status", Value::String("closed".into()));
             issue.insert(
@@ -969,6 +1161,18 @@ impl Engine {
                     );
                     summary.reopened.push(format!("{} {}", s(issue, "id"), id));
                 }
+                let count = issue.get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+                let reopened_n = issue.get("reopened").and_then(|v| v.as_i64()).unwrap_or(0);
+                let is_flaky = issue.get("flaky").and_then(|v| v.as_bool()) == Some(true);
+                let (fc, nr) = classify_failure(
+                    &s(issue, "error"),
+                    &s(issue, "excerpt"),
+                    is_flaky,
+                    count,
+                    reopened_n,
+                );
+                issue.insert("failure_class", Value::String(fc.as_str().into()));
+                issue.insert("next_role", Value::String(nr.as_str().into()));
             }
         }
         for (id, o, sig, suspects) in fresh {
@@ -985,6 +1189,7 @@ impl Engine {
                 short(&o.message, 80),
                 suspect.unwrap_or_default()
             ));
+            let (fc, nr) = classify_failure(&o.message, &o.excerpt, false, 1, 0);
             let mut row = vec![
                 ("id".into(), Value::String(iid)),
                 ("status".into(), Value::String("open".into())),
@@ -994,6 +1199,8 @@ impl Engine {
                     "error".into(),
                     Value::String(short(&o.message, ERROR_CHARS)),
                 ),
+                ("failure_class".into(), Value::String(fc.as_str().into())),
+                ("next_role".into(), Value::String(nr.as_str().into())),
                 ("location".into(), Value::String(o.location.clone())),
                 ("runner".into(), Value::String(runner.to_string())),
             ];
@@ -1093,13 +1300,20 @@ impl Engine {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         let total = rows.len();
+        let mut class_counts: BTreeMap<&'static str, i64> = BTreeMap::new();
+        for i in &rows {
+            let (fc, _) = issue_classification(i);
+            *class_counts.entry(fc.as_str()).or_default() += 1;
+        }
         let items: Vec<Value> = rows
             .into_iter()
             .take(limit)
             .map(|i| {
+                let (fc, nr) = issue_classification(i);
                 let mut row = vec![("id".into(), Value::String(s(i, "id")))];
                 if all {
                     row.push(("status".into(), Value::String(s(i, "status"))));
+                    row.push(("failure_class".into(), Value::String(fc.as_str().into())));
                 }
                 row.push(("test".into(), Value::String(s(i, "test"))));
                 row.push(("error".into(), Value::String(short(&s(i, "error"), 60))));
@@ -1123,6 +1337,7 @@ impl Engine {
                         Value::String(format!("{}{unit}", s(top, "file"))),
                     ));
                 }
+                row.push(("next_role".into(), Value::String(nr.as_str().into())));
                 Value::object(row)
             })
             .collect();
@@ -1130,6 +1345,17 @@ impl Engine {
             ("open".into(), Value::Int(open as i64)),
             ("items".into(), Value::Array(items)),
         ];
+        if !class_counts.is_empty() {
+            out.push((
+                "failure_classes".into(),
+                Value::object(
+                    class_counts
+                        .into_iter()
+                        .map(|(k, v)| (k.into(), Value::Int(v)))
+                        .collect(),
+                ),
+            ));
+        }
         if total > limit {
             out.push(("truncated".into(), Value::Bool(true)));
             out.push(("total".into(), Value::Int(total as i64)));
@@ -1156,10 +1382,13 @@ impl Engine {
                     .iter()
                     .take(10)
                     .map(|i| {
+                        let (fc, nr) = issue_classification(i);
                         Value::object(vec![
                             ("id".into(), Value::String(s(i, "id"))),
                             ("test".into(), Value::String(s(i, "test"))),
                             ("error".into(), Value::String(short(&s(i, "error"), 60))),
+                            ("failure_class".into(), Value::String(fc.as_str().into())),
+                            ("next_role".into(), Value::String(nr.as_str().into())),
                             (
                                 "n".into(),
                                 Value::Int(i.get("count").and_then(|v| v.as_i64()).unwrap_or(1)),
@@ -1192,11 +1421,14 @@ impl Engine {
                 ),
             ]));
         };
+        let (fc, nr) = issue_classification(i);
         let mut out = vec![
             ("id".into(), Value::String(s(i, "id"))),
             ("status".into(), Value::String(s(i, "status"))),
             ("test".into(), Value::String(s(i, "test"))),
             ("error".into(), Value::String(s(i, "error"))),
+            ("failure_class".into(), Value::String(fc.as_str().into())),
+            ("next_role".into(), Value::String(nr.as_str().into())),
         ];
         if !s(i, "location").is_empty() {
             out.push(("location".into(), Value::String(s(i, "location"))));
@@ -1302,11 +1534,14 @@ impl Engine {
             if roles.is_empty() {
                 continue;
             }
+            let (fc, nr) = issue_classification(i);
             let mut row = vec![
                 ("id".into(), Value::String(s(i, "id"))),
                 ("status".into(), Value::String(s(i, "status"))),
                 ("test".into(), Value::String(s(i, "test"))),
                 ("error".into(), Value::String(short(&s(i, "error"), 60))),
+                ("failure_class".into(), Value::String(fc.as_str().into())),
+                ("next_role".into(), Value::String(nr.as_str().into())),
                 ("role".into(), Value::String(roles.join(","))),
                 (
                     "when".into(),

@@ -123,6 +123,9 @@ fn private_index(wt: &Path, dir: &Path) -> Option<PathBuf> {
         .args(["update-index", "-q", "--refresh"])
         .current_dir(&wt)
         .env("GIT_INDEX_FILE", &tmp)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
         .output();
     fs::rename(&tmp, &copy).ok()?;
     let _ = fs::write(dir.join(INDEX_STAMP), source_stamp);

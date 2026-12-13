@@ -347,7 +347,38 @@ fn octopus_merges_replay_or_fall_back_like_git() {
         commit(&dir, &[("o.py", &file)], branch);
     }
     run(&dir, &["checkout", "-q", "main"]);
-    run(&dir, &["merge", "-q", "--no-edit", "x", "y", "z"]);
+    // Build the 4-parent octopus commit via native git plumbing (avoids MSYS2 sh.exe in git-merge-octopus).
+    std::fs::write(dir.join("o.py"), body("2", "2", "2")).unwrap();
+    run(&dir, &["add", "o.py"]);
+    let octo_tree = git(&dir, &["write-tree"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let out = Command::new("git")
+        .args([
+            "commit-tree",
+            octo_tree.trim(),
+            "-p",
+            head.trim(),
+            "-p",
+            "x",
+            "-p",
+            "y",
+            "-p",
+            "z",
+            "-m",
+            "Merge branches 'x', 'y' and 'z'",
+        ])
+        .current_dir(&dir)
+        .env("GIT_AUTHOR_DATE", "2024-03-01T00:00:00+00:00")
+        .env("GIT_COMMITTER_DATE", "2024-03-01T00:00:00+00:00")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let octo = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    run(&dir, &["reset", "-q", "--hard", &octo]);
     // p and q both change q.py; the octopus keeps q's tree, so its diff against q is empty.
     run(&dir, &["checkout", "-q", "-b", "p", "main"]);
     commit(&dir, &[("q.py", &body("3", "1", "1"))], "p");

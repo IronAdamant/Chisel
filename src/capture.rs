@@ -168,6 +168,9 @@ fn capture_inner(args: &Args, input: String) -> Option<String> {
         && parsed.passed_files.is_empty()
         && parsed.passed_packages.is_empty()
     {
+        if !args.hook && parsed.zero_tests && !parsed.runners.is_empty() {
+            return Some("chisel: 0 tests executed (denominator honesty violation)".into());
+        }
         return None;
     }
     // A broken snapshot must not make the hook silently inert: say so in one line.
@@ -196,14 +199,42 @@ fn unreadable(e: &str) -> String {
     )
 }
 
-/// `chisel capture`. Always 0.
+/// `chisel capture`. Always 0 in `--hook` and plain text mode; with `--json` (non-hook),
+/// emits structured denominator counts + Contract 1 `tool_ledger` and fails closed (exit 1) when
+/// zero tests executed or failures occurred.
 pub fn capture_cmd(args: &Args) -> i32 {
     // Reading stdin waits for the test run that is piping into it; time only Chisel's work.
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
+    if !args.hook && args.json {
+        let command = args.capture_command.clone().unwrap_or_default();
+        let project = args.project_dir.clone();
+        let parsed = parse(&input, Some(&project));
+        let mut recorded = None;
+        let store = storage(&project, args);
+        if store.join("store").is_file()
+            && (!parsed.outcomes.is_empty()
+                || !parsed.passed_files.is_empty()
+                || !parsed.passed_packages.is_empty())
+        {
+            if let Ok(mut engine) = Engine::open(&project, Some(&store)) {
+                if let Ok(summary) = engine.capture(&parsed, &command, true) {
+                    recorded = Some(summary.recorded);
+                }
+            }
+        }
+        let report = parsed.capture_report_json(&command, None, recorded);
+        println!("{}", json::to_string_pretty(&report).unwrap_or_default());
+        return if parsed.zero_tests || parsed.failed > 0 {
+            1
+        } else {
+            0
+        };
+    }
     let start = Instant::now();
     std::panic::set_hook(Box::new(|_| {}));
-    let agy_mode = args.hook && (args.host.eq_ignore_ascii_case("agy") || is_agy_hook_payload(&input));
+    let agy_mode =
+        args.hook && (args.host.eq_ignore_ascii_case("agy") || is_agy_hook_payload(&input));
     let line = std::panic::catch_unwind(|| capture_inner(args, input))
         .ok()
         .flatten();
@@ -275,7 +306,10 @@ pub fn brief(args: &Args) -> i32 {
                 "injectSteps".into(),
                 Value::Array(vec![Value::object(vec![(
                     "systemMessage".into(),
-                    Value::object(vec![("systemMessage".into(), Value::String(lines.join("\n")))]),
+                    Value::object(vec![(
+                        "systemMessage".into(),
+                        Value::String(lines.join("\n")),
+                    )]),
                 )])]),
             )]);
             println!("{}", json::to_string(&out).unwrap_or_else(|_| "{}".into()));
@@ -498,7 +532,12 @@ mod tests {
         let (cmd, out, cwd, agy) = from_hook(payload).unwrap();
         assert_eq!(
             (cmd.as_str(), out.as_str(), cwd.unwrap(), agy),
-            ("cargo test", "test a ... ok", PathBuf::from("C:/work/proj"), false)
+            (
+                "cargo test",
+                "test a ... ok",
+                PathBuf::from("C:/work/proj"),
+                false
+            )
         );
         assert!(from_hook(r#"{"tool_name":"Edit","tool_input":{}}"#).is_none());
     }
@@ -523,7 +562,10 @@ mod tests {
         let payload = json::to_string(&Value::object(vec![
             ("hookEventName".into(), Value::String("PostToolUse".into())),
             ("cwd".into(), Value::String("C:/work/proj".into())),
-            ("transcriptPath".into(), Value::String(tr.to_string_lossy().into_owned())),
+            (
+                "transcriptPath".into(),
+                Value::String(tr.to_string_lossy().into_owned()),
+            ),
             ("stepIdx".into(), Value::Int(7)),
             (
                 "toolCall".into(),
@@ -531,7 +573,10 @@ mod tests {
                     ("name".into(), Value::String("run_command".into())),
                     (
                         "args".into(),
-                        Value::object(vec![("CommandLine".into(), Value::String("cargo test".into()))]),
+                        Value::object(vec![(
+                            "CommandLine".into(),
+                            Value::String("cargo test".into()),
+                        )]),
                     ),
                 ]),
             ),

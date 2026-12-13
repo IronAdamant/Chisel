@@ -6,9 +6,10 @@ mod callers;
 mod fresh;
 pub(crate) use fresh::{age_text, read_head};
 mod issues;
-pub use issues::CaptureSummary;
+pub use issues::{classify_failure, CaptureSummary, FailureClass, NextRole};
 mod history_churn;
 mod overlay;
+mod polyglot_callers;
 mod query;
 mod resolve;
 mod rust_tests;
@@ -367,6 +368,14 @@ pub struct Engine {
     /// How many paths the diff changed: a guard entry names the file that brought it in only
     /// when there is more than one.
     diff_paths: usize,
+    /// `diff_impact`: every changed or untracked non-`.chisel/` path in the diff.
+    diff_every_path: Vec<String>,
+    /// `diff_impact`: per-file `-U0` unified diff sections already fetched from git.
+    diff_sections: BTreeMap<String, String>,
+    /// `diff_impact`: untracked non-`.chisel/` files in the working tree.
+    diff_untracked: Vec<String>,
+    /// `diff_impact`: changed code unit names per file.
+    diff_changed_units: BTreeMap<String, Vec<String>>,
     /// `diff_impact`: the reply's row cap (`limit`); past it rows are summarised in groups.
     diff_limit: usize,
     /// `auto_update`: refresh inline at or under this many changed files (`auto_update_limit`,
@@ -455,6 +464,10 @@ impl Engine {
             reach_log: Vec::new(),
             guard_rows: Vec::new(),
             diff_paths: 0,
+            diff_every_path: Vec::new(),
+            diff_sections: BTreeMap::new(),
+            diff_untracked: Vec::new(),
+            diff_changed_units: BTreeMap::new(),
             diff_limit: DEFAULT_DIFF_LIMIT as usize,
             auto_update_limit: DEFAULT_AUTO_UPDATE_LIMIT,
             diff_since: None,
@@ -499,6 +512,66 @@ impl Engine {
     /// `tool` as the agent sees it (with `MEM_HARNESS_TOOL_PREFIX`).
     pub(crate) fn tool_name(&self, tool: &str) -> String {
         format!("{}{tool}", tool_prefix())
+    }
+
+    /// Evaluate and persist an optional PA-02 #103 monotonic legacy warning burn-down ceiling.
+    /// Initializes if absent, ratchets strictly downward when observed < ceiling, holds when
+    /// equal, and fails closed without raising the ceiling when observed > ceiling.
+    pub fn check_warning_ceiling(
+        &mut self,
+        scope: &str,
+        observed: u64,
+    ) -> Result<crate::gate_checks::WarningCeilingOutcome, String> {
+        let scope = if scope.trim().is_empty() {
+            "default"
+        } else {
+            scope.trim()
+        };
+        let _ = self.store.reload();
+        let store_prev = self
+            .store
+            .doc
+            .get("warning_ceilings")
+            .and_then(|v| v.get(scope))
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64);
+        let cfg_path = self.store.dir().join("warning_ceiling.json");
+        let file_prev = fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|t| crate::json::parse(&t).ok())
+            .and_then(|v| v.get(scope).and_then(|n| n.as_i64()))
+            .filter(|n| *n >= 0)
+            .map(|n| n as u64);
+        // Honor the strictest (lowest) recorded ceiling if both store and sidecar exist.
+        let prev = match (store_prev, file_prev) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let outcome = crate::gate_checks::evaluate_warning_ceiling(scope, prev, observed);
+        if outcome.passed {
+            let mut map = self
+                .store
+                .doc
+                .get("warning_ceilings")
+                .and_then(|v| v.as_object())
+                .map(|o| o.to_vec())
+                .unwrap_or_default();
+            match map.iter_mut().find(|(k, _)| k == scope) {
+                Some(slot) => slot.1 = Value::Int(outcome.new_ceiling as i64),
+                None => map.push((scope.into(), Value::Int(outcome.new_ceiling as i64))),
+            }
+            self.store
+                .doc
+                .insert("warning_ceilings", Value::Object(map.clone()));
+            self.store.save()?;
+            if cfg_path.exists() {
+                if let Ok(text) = crate::json::to_string_pretty(&Value::Object(map)) {
+                    let _ = fs::write(&cfg_path, text);
+                }
+            }
+        }
+        Ok(outcome)
     }
 }
 

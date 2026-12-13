@@ -333,6 +333,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--platform",
             "--not-passed-since",
             "--not-run-on",
+            "--scope",
         ]
         .iter()
         .find(|f| **f == a.as_str())
@@ -343,6 +344,17 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 key.trim_start_matches("--").replace('-', "_"),
                 Value::String(v),
             ));
+        } else if a == "--count" {
+            i += 1;
+            let n: i64 = argv
+                .get(i)
+                .ok_or("missing --count")?
+                .parse()
+                .map_err(|_| "bad count: expected a non-negative integer")?;
+            if n < 0 {
+                return Err("bad count: expected a non-negative integer".into());
+            }
+            extra.push(("count".into(), Value::Int(n)));
         } else if a == "--auto-update-limit" {
             i += 1;
             let n: i64 = argv
@@ -553,6 +565,7 @@ pub fn run(args: &Args) -> Result<i32, String> {
         "issues" if args.brief => return Ok(crate::capture::brief(args)),
         "migrate" => return migrate(args),
         "watch" => return watch(args),
+        "warning-ceiling" => return warning_ceiling(args),
         _ => {}
     }
     if crate::cli_text::command_entry(&args.command).is_none() {
@@ -838,7 +851,8 @@ fn emit(json_output: bool, command: &str, result: &Value) -> Result<(), String> 
 
 fn worktree_fingerprint(dir: &PathBuf) -> Result<String, String> {
     let status = Command::new("git")
-        .args(["status", "--porcelain=v1", "-uall"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["--no-optional-locks", "status", "--porcelain=v1", "-uall"])
         .current_dir(dir)
         .output()
         .map_err(|e| e.to_string())?;
@@ -846,7 +860,8 @@ fn worktree_fingerprint(dir: &PathBuf) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&status.stderr).trim().to_string());
     }
     let head = Command::new("git")
-        .args(["rev-parse", "HEAD"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["--no-optional-locks", "rev-parse", "HEAD"])
         .current_dir(dir)
         .output()
         .map_err(|e| e.to_string())?;
@@ -970,6 +985,49 @@ pub fn entry() -> Result<i32, String> {
         return Ok(0);
     }
     run(&args)
+}
+
+fn warning_ceiling(args: &Args) -> Result<i32, String> {
+    use std::io::Read;
+    let scope = args
+        .extra
+        .iter()
+        .find(|(k, _)| k == "scope")
+        .and_then(|(_, v)| v.as_str())
+        .unwrap_or("default")
+        .to_string();
+    let count = match args
+        .extra
+        .iter()
+        .find(|(k, _)| k == "count")
+        .and_then(|(_, v)| v.as_i64())
+    {
+        Some(n) => n as u64,
+        None => {
+            if let Some(pos) = args.positionals.first() {
+                pos.parse::<u64>()
+                    .map_err(|_| "bad warning count: expected a non-negative integer".to_string())?
+            } else {
+                let mut stdin_buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut stdin_buf)
+                    .map_err(|e| e.to_string())?;
+                crate::gate_checks::count_compiler_warnings(&stdin_buf)
+            }
+        }
+    };
+    let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
+    let outcome = engine.check_warning_ceiling(&scope, count)?;
+    let value = outcome.to_value();
+    if args.json {
+        emit(true, "warning-ceiling", &value)?;
+    } else {
+        println!(
+            "warning-ceiling [{}]: {} (observed={}, ceiling={})",
+            outcome.scope, outcome.status, outcome.observed, outcome.new_ceiling
+        );
+    }
+    Ok(if outcome.passed { 0 } else { 1 })
 }
 
 fn migrate(args: &Args) -> Result<i32, String> {
