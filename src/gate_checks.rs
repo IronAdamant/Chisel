@@ -116,12 +116,7 @@ impl SuppressionHit {
     }
 }
 
-const SUPPRESSION_PATTERNS: [(&str, &str); 17] = [
-    ("#[allow(", "#[allow("),
-    ("#[ignore]", "#[ignore]"),
-    ("#[ignore =", "#[ignore]"),
-    ("#[ignore(", "#[ignore]"),
-    ("# noqa", "# noqa"),
+const LITERAL_SUPPRESSION_PATTERNS: [(&str, &str); 11] = [
     ("type: ignore", "type: ignore"),
     ("@ts-ignore", "@ts-ignore"),
     ("@ts-expect-error", "@ts-expect-error"),
@@ -133,13 +128,96 @@ const SUPPRESSION_PATTERNS: [(&str, &str); 17] = [
     ("@pytest.mark.skip", "@pytest.mark.skip"),
     ("t.Skip", "t.Skip"),
     ("--no-verify", "--no-verify"),
-    ("gitleaks:allow", "gitleaks:allow"),
 ];
 
-fn match_suppression(line: &str) -> Option<&'static str> {
-    SUPPRESSION_PATTERNS
-        .iter()
-        .find_map(|(needle, label)| line.contains(needle).then_some(*label))
+/// Detect Rust `#[allow(...)]` and `#[ignore...]` attributes (including inner `#![...]`
+/// forms and arbitrary internal horizontal whitespace that rustc accepts).
+fn match_rust_attr_suppressions(line: &str) -> (bool, bool) {
+    let mut has_allow = false;
+    let mut has_ignore = false;
+    for (idx, _) in line.match_indices('#') {
+        let rest = line[idx + 1..].trim_start_matches([' ', '\t']);
+        let rest = rest
+            .strip_prefix('!')
+            .map(|s| s.trim_start_matches([' ', '\t']))
+            .unwrap_or(rest);
+        let Some(rest) = rest.strip_prefix('[') else {
+            continue;
+        };
+        let rest = rest.trim_start_matches([' ', '\t']);
+        if let Some(after) = rest.strip_prefix("allow") {
+            if after.trim_start_matches([' ', '\t']).starts_with('(') {
+                has_allow = true;
+            }
+        } else if let Some(after) = rest.strip_prefix("ignore") {
+            let after = after.trim_start_matches([' ', '\t']);
+            if after.starts_with(']') || after.starts_with('=') || after.starts_with('(') {
+                has_ignore = true;
+            }
+        }
+    }
+    (has_allow, has_ignore)
+}
+
+/// Detect case-insensitive `# noqa` / `#noqa` comments (ruff/flake8) with a word boundary.
+fn has_noqa(lower: &str) -> bool {
+    for (idx, _) in lower.match_indices('#') {
+        let rest = lower[idx + 1..].trim_start_matches([' ', '\t']);
+        if let Some(after) = rest.strip_prefix("noqa") {
+            let boundary_ok = after
+                .as_bytes()
+                .first()
+                .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_');
+            if boundary_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Collect every distinct suppression directive present on a single added line so multiple
+/// bypass directives on one line cannot mask each other.
+fn match_suppressions(line: &str) -> Vec<&'static str> {
+    let mut matched = Vec::new();
+    let mut push_unique = |label: &'static str| {
+        if !matched.contains(&label) {
+            matched.push(label);
+        }
+    };
+
+    let (has_allow, has_ignore) = match_rust_attr_suppressions(line);
+    if has_allow {
+        push_unique("#[allow(");
+    }
+    if has_ignore {
+        push_unique("#[ignore]");
+    }
+
+    let lower = line.to_ascii_lowercase();
+    if has_noqa(&lower) {
+        push_unique("# noqa");
+    }
+
+    // Avoid counting `@pytest.mark.skip(` as a second `.skip(` hit while still matching both
+    // if an unrelated `.skip(` also appears on the same line.
+    let without_pytest_skip = line.replace("@pytest.mark.skip(", "");
+    for &(needle, label) in &LITERAL_SUPPRESSION_PATTERNS {
+        let haystack = if needle == ".skip(" {
+            without_pytest_skip.as_str()
+        } else {
+            line
+        };
+        if haystack.contains(needle) {
+            push_unique(label);
+        }
+    }
+
+    if lower.contains("gitleaks:allow") {
+        push_unique("gitleaks:allow");
+    }
+
+    matched
 }
 
 /// Parse added lines with 1-based new-file line numbers from one file's unified diff section.
@@ -177,7 +255,7 @@ pub fn scan_diff_suppressions(
     let mut hits = Vec::new();
     for (file, section) in sections {
         for (line_no, text) in added_lines_from_section(section) {
-            if let Some(pattern) = match_suppression(&text) {
+            for pattern in match_suppressions(&text) {
                 hits.push(SuppressionHit {
                     file: file.clone(),
                     line: line_no,
@@ -192,7 +270,7 @@ pub fn scan_diff_suppressions(
             continue;
         }
         for (idx, line) in content.lines().enumerate() {
-            if let Some(pattern) = match_suppression(line) {
+            for pattern in match_suppressions(line) {
                 hits.push(SuppressionHit {
                     file: file.clone(),
                     line: idx + 1,

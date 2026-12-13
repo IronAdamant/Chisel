@@ -154,6 +154,14 @@ impl Parsed {
                 "message".into(),
                 json::Value::String("0 tests executed (denominator honesty violation)".into()),
             ));
+        } else if self.skipped > 0 {
+            pairs.push((
+                "message".into(),
+                json::Value::String(format!(
+                    "{} skipped test(s) (denominator honesty violation)",
+                    self.skipped
+                )),
+            ));
         }
         json::Value::object(pairs)
     }

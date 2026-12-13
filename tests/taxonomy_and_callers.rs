@@ -194,6 +194,238 @@ fn five_way_failure_taxonomy_and_routing() {
 }
 
 #[test]
+fn issues_default_all_false_emits_per_item_failure_class_and_next_role() {
+    let dir = scratch("issues-all-false");
+    write_files(
+        &dir,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("calc.py", "def sub(a, b):\n    return a + b\n"),
+            (
+                "tests/test_calc.py",
+                "from calc import sub\ndef test_sub():\n    assert sub(5, 3) == 2\n",
+            ),
+        ],
+    );
+    init_git(&dir);
+    assert_eq!(chisel_run(&dir, &["analyze", "--json"], "").0, 0);
+    let fail_out =
+        "FAILED tests/test_calc.py::test_sub - AssertionError: assert 8 == 2\n=== 1 failed in 0.02s ===\n";
+    assert_eq!(
+        chisel_run(&dir, &["capture", "--command", "pytest"], fail_out).0,
+        0
+    );
+
+    // Default `issues` (`all=false`) MUST emit per-item `failure_class` alongside `next_role`.
+    let (code, open_out, err) = chisel_run(&dir, &["issues", "--json"], "");
+    assert_eq!(code, 0, "{err}");
+    let open_doc = json::parse(&open_out).unwrap();
+    let items = open_doc.get("items").and_then(|v| v.as_array()).unwrap();
+    assert_eq!(items.len(), 1, "{open_out}");
+    assert!(
+        items[0].get("status").is_none(),
+        "default all=false omits status: {open_out}"
+    );
+    assert_eq!(
+        s(&items[0], "failure_class"),
+        "deterministic_regression",
+        "{open_out}"
+    );
+    assert_eq!(s(&items[0], "next_role"), "builder", "{open_out}");
+    assert_eq!(
+        open_doc
+            .get("failure_classes")
+            .and_then(|fc| fc.get("deterministic_regression"))
+            .and_then(|v| v.as_i64()),
+        Some(1),
+        "{open_out}"
+    );
+
+    // `issues --all` (`all=true`) continues emitting `status`, `failure_class`, and `next_role`.
+    let (code_all, all_out, err_all) = chisel_run(&dir, &["issues", "--all", "--json"], "");
+    assert_eq!(code_all, 0, "{err_all}");
+    let all_doc = json::parse(&all_out).unwrap();
+    let all_items = all_doc.get("items").and_then(|v| v.as_array()).unwrap();
+    assert_eq!(all_items.len(), 1, "{all_out}");
+    assert_eq!(s(&all_items[0], "status"), "open", "{all_out}");
+    assert_eq!(
+        s(&all_items[0], "failure_class"),
+        "deterministic_regression",
+        "{all_out}"
+    );
+    assert_eq!(s(&all_items[0], "next_role"), "builder", "{all_out}");
+}
+
+/// Child helper for `skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run`.
+#[test]
+fn helper_fake_skipped_runner() {
+    match std::env::var("CHISEL_FAKE_SKIPPED_RUNNER").ok().as_deref() {
+        Some("skip") => {
+            println!("running 2 tests");
+            println!("test alpha ... ok");
+            println!("test beta ... ignored");
+            println!("test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out");
+            std::process::exit(0);
+        }
+        Some("pass") => {
+            println!("running 2 tests");
+            println!("test alpha ... ok");
+            println!("test beta ... ok");
+            println!("test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+            std::process::exit(0);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
+    let dir = scratch("skip-exit");
+    write_files(
+        &dir,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("src/lib.rs", "pub fn f() -> i32 { 1 }\n"),
+        ],
+    );
+    init_git(&dir);
+    assert_eq!(chisel_run(&dir, &["analyze", "--json"], "").0, 0);
+
+    // 1. `capture --json` fails closed (exit 1) when skipped tests trip denominator honesty.
+    let cargo_skip =
+        "running 2 tests\ntest a ... ok\ntest b ... ignored\ntest result: ok. 1 passed; 0 failed; 1 ignored\n";
+    let (code_c, out_c, _) = chisel_run(
+        &dir,
+        &["capture", "--json", "--command", "cargo test"],
+        cargo_skip,
+    );
+    assert_eq!(
+        code_c, 1,
+        "capture --json must exit 1 on skipped tests: {out_c}"
+    );
+    let jc = json::parse(&out_c).unwrap();
+    assert_eq!(s(&jc, "status"), "error", "{out_c}");
+    assert_eq!(jc.get("skipped").and_then(|v| v.as_i64()), Some(1));
+    assert_eq!(
+        jc.get("denominator_honest").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    let ledger_c = &jc.get("tool_ledger").unwrap().as_array().unwrap()[0];
+    assert_eq!(s(ledger_c, "status"), "FAIL", "{out_c}");
+    assert!(s(ledger_c, "evidence").contains("skipped"), "{out_c}");
+
+    let (code_py, out_py, _) = chisel_run(
+        &dir,
+        &["capture", "--json", "--command", "pytest"],
+        "=== 2 passed, 1 skipped in 0.05s ===\n",
+    );
+    assert_eq!(code_py, 1, "{out_py}");
+    let jpy = json::parse(&out_py).unwrap();
+    assert_eq!(
+        s(
+            &jpy.get("tool_ledger").unwrap().as_array().unwrap()[0],
+            "status"
+        ),
+        "FAIL"
+    );
+
+    // Plain-text (non-`--json`) capture remains non-disruptive (exit 0).
+    let (code_txt, _, _) = chisel_run(&dir, &["capture", "--command", "cargo test"], cargo_skip);
+    assert_eq!(code_txt, 0);
+
+    // Clean run without skips exits 0 with PASS tool_ledger.
+    let cargo_ok =
+        "running 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored\n";
+    let (code_ok, out_ok, _) = chisel_run(
+        &dir,
+        &["capture", "--json", "--command", "cargo test"],
+        cargo_ok,
+    );
+    assert_eq!(code_ok, 0, "{out_ok}");
+    let jok = json::parse(&out_ok).unwrap();
+    assert_eq!(s(&jok, "status"), "ok", "{out_ok}");
+    assert_eq!(
+        s(
+            &jok.get("tool_ledger").unwrap().as_array().unwrap()[0],
+            "status"
+        ),
+        "PASS"
+    );
+
+    // 2. `chisel run --json` & `chisel run` fail closed (exit 1) when the runner exits 0 with skipped tests.
+    let me = std::env::current_exe().unwrap();
+    let me = me.to_string_lossy().into_owned();
+    let run_helper = |mode: &str, json_flag: bool| -> (i32, String) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chisel"));
+        cmd.arg("--project-dir").arg(&dir).arg("run");
+        if json_flag {
+            cmd.arg("--json");
+        }
+        cmd.args([
+            "--",
+            &me,
+            "helper_fake_skipped_runner",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .current_dir(&dir)
+        .env("CHISEL_FAKE_SKIPPED_RUNNER", mode)
+        .env_remove("CHISEL_PROJECT_DIR")
+        .env_remove("CHISEL_STORAGE_DIR");
+        let out = cmd.output().unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    let (run_skip_code, run_skip_out) = run_helper("skip", true);
+    assert_eq!(
+        run_skip_code, 1,
+        "chisel run --json must exit 1 when skipped > 0: {run_skip_out}"
+    );
+    let json_start = run_skip_out
+        .find("\n{")
+        .map(|i| i + 1)
+        .or_else(|| run_skip_out.find('{'))
+        .unwrap_or_else(|| panic!("missing JSON report in: {run_skip_out}"));
+    let jrun = json::parse(&run_skip_out[json_start..]).unwrap();
+    assert_eq!(s(&jrun, "status"), "error", "{run_skip_out}");
+    assert_eq!(jrun.get("skipped").and_then(|v| v.as_i64()), Some(1));
+    let ledger_r = &jrun.get("tool_ledger").unwrap().as_array().unwrap()[0];
+    assert_eq!(s(ledger_r, "status"), "FAIL", "{run_skip_out}");
+    assert!(
+        s(ledger_r, "evidence").contains("denominator honesty violation: 1 skipped test(s)"),
+        "{run_skip_out}"
+    );
+
+    let (run_skip_txt_code, run_skip_txt_out) = run_helper("skip", false);
+    assert_eq!(run_skip_txt_code, 1, "{run_skip_txt_out}");
+    assert!(
+        run_skip_txt_out.contains("1 skipped test(s) (denominator honesty violation)"),
+        "{run_skip_txt_out}"
+    );
+
+    let (run_pass_code, run_pass_out) = run_helper("pass", true);
+    assert_eq!(run_pass_code, 0, "{run_pass_out}");
+    let json_start = run_pass_out
+        .find("\n{")
+        .map(|i| i + 1)
+        .or_else(|| run_pass_out.find('{'))
+        .unwrap_or_else(|| panic!("missing JSON report in: {run_pass_out}"));
+    let jpass = json::parse(&run_pass_out[json_start..]).unwrap();
+    assert_eq!(s(&jpass, "status"), "ok", "{run_pass_out}");
+    assert_eq!(
+        s(
+            &jpass.get("tool_ledger").unwrap().as_array().unwrap()[0],
+            "status"
+        ),
+        "PASS"
+    );
+}
+
+#[test]
 fn denominator_honesty_across_six_runners_and_capture_json() {
     let cases = [
         (

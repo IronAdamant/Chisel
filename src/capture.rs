@@ -201,7 +201,7 @@ fn unreadable(e: &str) -> String {
 
 /// `chisel capture`. Always 0 in `--hook` and plain text mode; with `--json` (non-hook),
 /// emits structured denominator counts + Contract 1 `tool_ledger` and fails closed (exit 1) when
-/// zero tests executed or failures occurred.
+/// zero tests executed, skipped tests tripped denominator honesty, or failures occurred.
 pub fn capture_cmd(args: &Args) -> i32 {
     // Reading stdin waits for the test run that is piping into it; time only Chisel's work.
     let mut input = String::new();
@@ -225,7 +225,9 @@ pub fn capture_cmd(args: &Args) -> i32 {
         }
         let report = parsed.capture_report_json(&command, None, recorded);
         println!("{}", json::to_string_pretty(&report).unwrap_or_default());
-        return if parsed.zero_tests || parsed.failed > 0 {
+        // Exit code must match Contract 1 `tool_ledger[*].status`: any failure or denominator
+        // honesty violation (`executed == 0` or `skipped > 0`) fails closed with exit 1.
+        return if parsed.zero_tests || parsed.failed > 0 || parsed.skipped > 0 {
             1
         } else {
             0

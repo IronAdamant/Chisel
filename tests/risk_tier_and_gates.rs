@@ -402,6 +402,106 @@ fn diff_suppression_guard_catches_all_required_patterns() {
 }
 
 #[test]
+fn diff_suppression_guard_handles_whitespace_case_and_multiple_hits_per_line() {
+    let diff = "\
+@@ -1,0 +1,14 @@
++#[ allow(dead_code) ]
++# [ allow ( unused_variables ) ]
++#![ allow(warnings) ]
++#[ ignore ]
++#[ ignore = \"slow\" ]
++#[ ignore ( \"later\" ) ]
++x = 1  # NOQA
++y = 2  #noqa: F401
++SECRET = \"abc\"  # GITLEAKS:ALLOW
++#[ignore] // git commit --no-verify
++#[ allow(dead_code) ] #[ ignore ] // GITLEAKS:ALLOW # NOQA
++// café #[ ignore ] # NOQA
++#[allowed_custom] #[ignored_attr] # noqatest
++fn clean_function() -> i32 { 42 }
+";
+    let mut sections = BTreeMap::new();
+    sections.insert("src/edge.rs".to_string(), diff.to_string());
+    let hits = scan_diff_suppressions(&sections, &[]);
+
+    let patterns_on = |line: usize| -> Vec<&str> {
+        hits.iter()
+            .filter(|h| h.line == line)
+            .map(|h| h.pattern)
+            .collect()
+    };
+    assert_eq!(patterns_on(1), vec!["#[allow("]);
+    assert_eq!(patterns_on(2), vec!["#[allow("]);
+    assert_eq!(patterns_on(3), vec!["#[allow("]);
+    assert_eq!(patterns_on(4), vec!["#[ignore]"]);
+    assert_eq!(patterns_on(5), vec!["#[ignore]"]);
+    assert_eq!(patterns_on(6), vec!["#[ignore]"]);
+    assert_eq!(patterns_on(7), vec!["# noqa"]);
+    assert_eq!(patterns_on(8), vec!["# noqa"]);
+    assert_eq!(patterns_on(9), vec!["gitleaks:allow"]);
+    assert_eq!(patterns_on(10), vec!["#[ignore]", "--no-verify"]);
+    assert_eq!(
+        patterns_on(11),
+        vec!["#[allow(", "#[ignore]", "# noqa", "gitleaks:allow"]
+    );
+    assert_eq!(patterns_on(12), vec!["#[ignore]", "# noqa"]);
+    assert!(
+        patterns_on(13).is_empty(),
+        "false positives on line 13: {:?}",
+        patterns_on(13)
+    );
+    assert!(patterns_on(14).is_empty());
+
+    // End-to-end `chisel diff-impact --json` catches whitespace/case variants and multi-hit lines.
+    let dir = scratch("sup-edge");
+    write_files(
+        &dir,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("src/mod.py", "def f():\n    return 1\n"),
+        ],
+    );
+    init_git(&dir);
+    assert_eq!(chisel_run(&dir, &["analyze", "--json"], "").0, 0);
+    fs::write(
+        dir.join("src/mod.py"),
+        "\
+def f():
+    # #[ allow(dead_code) ]
+    # #[ ignore ]
+    # GITLEAKS:ALLOW
+    # NOQA
+    # #[ignore] --no-verify
+    return 2
+",
+    )
+    .unwrap();
+    let (code, out, err) = chisel_run(&dir, &["diff-impact", "--json"], "");
+    assert_eq!(code, 0, "{err}");
+    let doc = json::parse(&out).unwrap();
+    let sups = doc.get("suppressions").and_then(|v| v.as_array()).unwrap();
+    let got: Vec<&str> = sups.iter().map(|h| s(h, "pattern")).collect();
+    assert_eq!(
+        got,
+        vec![
+            "#[allow(",
+            "#[ignore]",
+            "gitleaks:allow",
+            "# noqa",
+            "#[ignore]",
+            "--no-verify"
+        ],
+        "{out}"
+    );
+    let ledger = doc.get("tool_ledger").and_then(|v| v.as_array()).unwrap();
+    let guard = ledger
+        .iter()
+        .find(|e| s(e, "tool") == "diff_suppression_guard")
+        .unwrap();
+    assert_eq!(s(guard, "status"), "FAIL", "{out}");
+}
+
+#[test]
 fn readme_catalog_doc_parity_and_zero_deps_lockfile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let readme = fs::read_to_string(root.join("README.md")).unwrap();

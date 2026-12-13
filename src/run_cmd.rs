@@ -117,17 +117,30 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
     if let Some(path) = jest_file {
         let _ = std::fs::remove_file(path);
     }
-    // Fail closed under IDEA-12 C2 when zero tests executed even if the runner returned 0.
+    // Fail closed under IDEA-12 C2 when zero tests executed, skipped tests tripped denominator
+    // honesty, or test failures were parsed, even if the runner returned exit 0.
     let zero_violation = parsed.zero_tests && fallback_rows == 0;
-    let effective_code = if code == 0 && zero_violation { 1 } else { code };
+    let skip_violation = parsed.skipped > 0;
+    let effective_code = if code == 0 && (zero_violation || skip_violation || parsed.failed > 0) {
+        1
+    } else {
+        code
+    };
     if args.json {
-        let report = parsed.capture_report_json(&cmd_str, Some(effective_code), recorded_count);
+        // Pass the runner's actual exit `code` so `tool_ledger_entry` reports the exact
+        // denominator honesty evidence (0 executed or N skipped) instead of a generic exit=1.
+        let report = parsed.capture_report_json(&cmd_str, Some(code), recorded_count);
         println!(
             "{}",
             json::to_string_pretty(&report).map_err(|e| e.message)?
         );
     } else if zero_violation {
         println!("[chisel] FAIL: 0 tests executed (denominator honesty violation)");
+    } else if skip_violation {
+        println!(
+            "[chisel] FAIL: {} skipped test(s) (denominator honesty violation)",
+            parsed.skipped
+        );
     }
     Ok(effective_code)
 }

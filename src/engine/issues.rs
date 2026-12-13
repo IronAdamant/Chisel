@@ -1313,7 +1313,6 @@ impl Engine {
                 let mut row = vec![("id".into(), Value::String(s(i, "id")))];
                 if all {
                     row.push(("status".into(), Value::String(s(i, "status"))));
-                    row.push(("failure_class".into(), Value::String(fc.as_str().into())));
                 }
                 row.push(("test".into(), Value::String(s(i, "test"))));
                 row.push(("error".into(), Value::String(short(&s(i, "error"), 60))));
@@ -1337,6 +1336,9 @@ impl Engine {
                         Value::String(format!("{}{unit}", s(top, "file"))),
                     ));
                 }
+                // Always emit Contract 4 per-item classification alongside `next_role`
+                // regardless of `all`, matching `issue`, `trace`, and `flaky` rows.
+                row.push(("failure_class".into(), Value::String(fc.as_str().into())));
                 row.push(("next_role".into(), Value::String(nr.as_str().into())));
                 Value::object(row)
             })

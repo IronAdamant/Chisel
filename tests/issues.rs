@@ -225,12 +225,17 @@ fn a_failure_becomes_an_issue_with_suspects_dedupes_closes_and_reopens() {
         Some(1)
     );
 
-    // Compact listing and traceability.
+    // Compact listing and traceability (includes v0.28.0 Contract 4 `failure_class` + `next_role`).
     let list = json::parse(&chisel(&dir, &["issues", "--json"], "").1).unwrap();
     assert_eq!(list.get("open").and_then(|v| v.as_i64()), Some(1));
     let row = json::to_string(&list.get("items").and_then(|v| v.as_array()).unwrap()[0]).unwrap();
-    assert!(row.len() <= 170, "{} bytes: {row}", row.len());
+    assert!(row.len() <= 220, "{} bytes: {row}", row.len());
     assert!(row.contains(r#""suspect":"calc.py:sub""#), "{row}");
+    assert!(
+        row.contains(r#""failure_class":"deterministic_regression""#),
+        "{row}"
+    );
+    assert!(row.contains(r#""next_role":"debugger""#), "{row}");
     let trace = json::parse(&chisel(&dir, &["trace", "calc.py", "--json"], "").1).unwrap();
     let rows = trace.get("issues").and_then(|v| v.as_array()).unwrap();
     assert!(rows[0]
