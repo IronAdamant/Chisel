@@ -5,6 +5,24 @@ All notable changes to Chisel are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0]: 2026-12-14
+
+Section 2 evolution (clean-room std-only Rust, zero third-party crates):
+
+### Added
+
+- **Contract 5 deterministic blast-radius risk tiers (`src/risk_tier.rs`):** `diff_impact`, `risk_map`, and `triage` emit `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, and `verification_contract` (`required_oracles` + `critic_blocking_scope`), combining 6-signal quantitative risk scores with deterministic path/secret-config (`.gitleaks.toml`, `.gitleaksignore`, auth/gate paths), import-cycle, public-API-with-callers, and diff-content rules.
+- **Contract 1 5-state `tool_ledger`, diff-scoped suppression guard, and monotonic warning ceilings (`src/gate_checks.rs`):** Emits uniform `{tool, status, evidence}` entries (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`), scans added diff lines for newly introduced bypass directives (`suppressions[]` + `diff_suppression_guard` ledger status), and adds `chisel warning-ceiling --scope NAME [--count N] [--json]` for monotonic legacy warning burn-down.
+- **Contract 4 5-way failure taxonomy & deterministic `next_role` routing (`src/engine/issues.rs`):** Classifies captured and recorded failures into `deterministic_regression`, `intermittent_flake`, `mutation_survivor`, `slo_regression`, or `harness_or_fixture_defect` with deterministic `next_role` (`builder`, `runner`, `debugger`, `coordinator`, `human`), emitted on `issues` (including `all=false`) and `issue`.
+- **IDEA-12 Control 2 denominator honesty (`src/test_output.rs`, `src/run_cmd.rs`):** Parses `executed`, `passed`, `failed`, and `skipped` across 6 runners (cargo test, pytest, Jest, Vitest, go test, node:test) and fails closed on zero executed tests or unexpected skips.
+- **Polyglot cross-file transitive callers (`src/engine/callers.rs`, `src/engine/polyglot_callers.rs`):** Extends `diff_impact` caller-graph resolution across Python, TypeScript/JavaScript, and Go alongside Rust and C/C++.
+- **AGY host integration & `GEMINI.md` fallback (`src/capture.rs`, `src/tool_groups.rs`):** `chisel capture --hook` parses Antigravity (AGY) camelCase `PostToolUse` payloads with `transcript.jsonl`/`transcript_full.jsonl` fallback; `chisel hook-install --host agy [--write]` installs into `.agents/hooks.json`; `agent-tools` group config falls back to `GEMINI.md` when `AGENTS.md` is absent.
+
+### Fixed
+
+- **Read-only Git lock hygiene (`src/git.rs`):** Every read-only `git` subprocess passes `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` so concurrent reads never contend on `.git/index.lock`.
+- **Documentation & catalog parity (`tests/risk_tier_and_gates.rs`):** Refreshed `README.md` and `AGENTS.md` with exact live counts (`29` MCP tools, `6` groups, `22` read-only, `21` Mem-Harness exposed) and automated parity + single-package lockfile checks.
+
 ## [0.27.0]: 2026-12-11
 
 From two days of a wave of agents on a large Rust workspace behind Mem-Harness: every session brief said "chisel: ready (stale) ... analysed at 59b79140e6, HEAD is <later>", and the map fell about 160 commits behind, because bringing it up to date was a manual `update` that nobody called under load. The lead stopped trusting it and used it once. The harm is to a weaker model: `diff_impact` names the tests for a change from the old map, the model runs only those and reports a pass.

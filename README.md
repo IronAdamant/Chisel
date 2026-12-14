@@ -1,26 +1,64 @@
 # Chisel
 
-Test impact analysis and code intelligence for AI coding agents. One std-only Rust binary, no crates, MIT licensed.
+**Smart test selection, blast-radius risk analysis, and automatic failure tracking for AI coding assistants.**
 
-After an edit, an agent asks Chisel **which tests to run**, **which files are risky**, and **who knows this code**. Chisel answers from a graph of your code, your tests, and your git history, over MCP (Claude Code, Cursor, Windsurf, Cline) or a JSON CLI.
+---
+
+## Why Chisel Exists (Plain-English Overview)
+
+### The problem
+After an AI coding assistant edits your code, it faces a costly tradeoff:
+- **Run the entire test suite every time** — burning minutes (or hours) of wait time and compute on every small change.
+- **Guess which tests to run** — missing a subtle downstream test that breaks, failing to notice a high-risk security or auth edit, or accepting a misleading "green" run where zero tests actually ran or a warning check was silently silenced.
+
+### How Chisel fixes it
+Chisel builds a local map of your code, your tests, and your Git history right on your machine. Whenever an AI assistant finishes an edit, Chisel answers the questions that keep quality high and feedback loops fast:
+
+- **"Which exact tests do I need to run for what I just changed?"** Chisel traces which tests call the changed code — and which functions call *that* code — then hands the assistant narrow, ready-to-run test commands.
+- **"How risky is this change?"** Chisel scores every file from real churn, coupling, coverage gaps, and ownership, and assigns a clear risk tier (`R0` low, `R1` elevated, `R2` high-risk critical) so high-impact edits automatically trigger stricter review and verification rules.
+- **"Did anything sneak past our safety checks?"** Chisel flags newly added lint/test/secret-scanner bypass comments directly in the diff, refuses "passing" test runs that executed zero tests or skipped tests, and enforces warning ceilings so legacy warning counts can only go down, never up.
+- **"What failed, why did it break, and who knows this code?"** With zero AI tokens spent, Chisel automatically captures test failures, groups duplicates, ranks the most likely suspect code changes, classifies the failure type (regression, flake, environment/fixture issue, etc.), and closes the issue automatically the moment the test passes again.
 
 ![Chisel analyzing a real project: risk map, churn, ownership, test gaps](docs/chisel-demo.png)
 
-## Install
+### Everyday examples
 
-Download a binary for Linux (musl), macOS (arm64, x64), or Windows from [Releases](https://github.com/IronAdamant/Chisel/releases), check it against `SHA256SUMS`, put it on your `PATH` as `chisel`, and make sure `git` is installed. Or build it:
+1. **Seconds instead of minutes after an edit:** You tweak a helper function in a 1,000-file repository. Your AI assistant calls `diff_impact`, gets the 6 exact tests that reach that helper (including indirect callers and guard tests), and runs them in seconds instead of running the entire suite.
+2. **Catching risky changes before merge:** A small edit touches an authentication check or a secret-scanner ignore file. Chisel automatically elevates the change to `R2` high-risk, explains why, and lists the exact verification checks required before shipping.
+3. **Stopping silent bypasses:** If a diff introduces `#[allow(...)]`, `@ts-ignore`, `# noqa`, `gitleaks:allow`, or `.skip(`, Chisel flags the exact file and line in `suppressions[]` and marks the suppression guard `FAIL` in the honest tool ledger.
+4. **Zero-token bug memory:** Every time a test fails in Claude Code or Antigravity (AGY), Chisel's lightweight hook logs the failure, identifies which recently changed code likely broke it, remembers flaky passes, and shows the next session what is currently broken in two lines.
+
+### Key benefits
+- **Faster, smarter test runs:** Runs the right tests on every edit while proving which impacted tests have (or haven't) passed on the exact current code.
+- **Honest quality gates:** Never turns missing tools, skipped tests, or silent suppressions into a fake green pass.
+- **Always up to date:** Automatically catches up with new commits and works seamlessly across parallel Git worktrees.
+- **Zero third-party dependencies:** One self-contained Rust executable built purely from the Rust standard library — MIT licensed, offline, and fast.
+
+*For architecture, MCP tool catalog, risk-tier contracts, CLI reference, and benchmarks, see the [Technical Reference](#technical-reference) below. Are you an AI coding agent working in or with this repository? Start with [AGENTS.md](AGENTS.md).*
+
+---
+
+## Technical Reference
+
+Chisel (`v0.28.0`) is the **test impact analysis, blast-radius risk-tiering, honest gate ledger, and zero-token failure-issue tracking engine** in the IronAdamant suite. It ships as one std-only Rust binary (`chisel`, `chisel-mcp`) with **zero third-party crates** (`Cargo.toml` keeps empty dependency tables; `Cargo.lock` contains strictly 1 package), MIT licensed.
+
+> **For AI coding agents:** See [AGENTS.md](AGENTS.md) for the single-file operational contract, status codes, module map, invariants, Section 2 schemas, and scale rules; [skills/SKILL.md](skills/SKILL.md) for the ready-made agent skill.
+
+### Install
+
+Download a release binary for Linux (musl), macOS (`arm64`/`x64`), or Windows from [GitHub Releases](https://github.com/IronAdamant/Chisel/releases), verify against `SHA256SUMS`, put `chisel` on your `PATH`, and ensure `git` is installed. Or build from source:
 
 ```bash
 git clone https://github.com/IronAdamant/Chisel.git
 cd Chisel
-cargo build --release        # binary: target/release/chisel
+cargo build --release --locked        # binaries: target/release/chisel, target/release/chisel-mcp
 ```
 
-On Windows without the MSVC Build Tools, build with the GNU toolchain: `cargo +stable-x86_64-pc-windows-gnu build --release`, adding `RUSTFLAGS="-C link-self-contained=yes"` if your MinGW is llvm-mingw.
+On Windows without MSVC Build Tools: `cargo +stable-x86_64-pc-windows-gnu build --release` (add `RUSTFLAGS="-C link-self-contained=yes"` with llvm-mingw).
 
-## Use with Claude Code (MCP)
+### Connect an MCP client
 
-Add to `.mcp.json` in your project (or `~/.claude.json`):
+Add to `.mcp.json` (or `~/.claude.json`):
 
 ```json
 {
@@ -34,48 +72,60 @@ Add to `.mcp.json` in your project (or `~/.claude.json`):
 }
 ```
 
-Without `CHISEL_PROJECT_DIR` the project is the git root of the folder the client starts the server in. Started outside any git repository (a folder that holds many), the server indexes nothing: each call must pass `project_dir`, the absolute path of a repository, and one without it is refused at once. Any call may pass `project_dir`, so one server can answer for several repositories. Over MCP, `analyze` and `update` block until they are done (a large Rust workspace of 847 code files took 25 s) and return the result. Pass `waitSeconds` for an early answer: still running then, the reply has `status: "running"` and a `job_id`, and one `job_status` call waits until that job ends. `CHISEL_MCP_WAIT_SECS` caps every such wait for a client with a short call timeout. A job stops after `CHISEL_JOB_TIME_LIMIT_SECS` (six hours) and fails, saying so.
+Without `CHISEL_PROJECT_DIR`, Chisel uses the git root of the working directory; started outside git, it scans nothing and requires `project_dir` per call. The snapshot lives at `<project>/.chisel/store` (`CHISEL_STORAGE_DIR` overrides). `chisel serve --port 8377` exposes a separate local JSON HTTP API (`GET /health`, `GET /tools`, `POST /call`), not MCP.
 
-The snapshot goes to `<project>/.chisel/store` unless `CHISEL_STORAGE_DIR` says otherwise. Any stdio MCP client works the same way. `chisel serve --port 8377` is a separate JSON HTTP API (`GET /health`, `GET /tools`, `POST /call`), not an MCP URL.
+- **Zero setup & automatic freshness:** The first read tool call on an un-analyzed project analyzes it first (`analyzed_first`), and any read call after commits catches the snapshot up to `HEAD` before answering (`map_refreshed`; or `map_age` if still catching up). Over MCP, long jobs wait up to `CHISEL_MCP_WAIT_SECS` (default 90 s on first analysis/auto-update; `waitSeconds` returns early with `job_id` for `job_status`; hard cap `CHISEL_JOB_TIME_LIMIT_SECS` = 6 hours).
+- **Worktrees:** Pass `worktree_root` (CLI `--worktree`) or run inside a linked worktree to query an overlay under `.chisel/overlays/<hash>/` without mutating main's snapshot.
+- **Readiness:** `chisel ready --json` answers in milliseconds (`ready`, `empty`, `missing`, `building`, `damaged`; a map behind HEAD stays `ready` because the next read refreshes it).
 
-The agent loop: `diff_impact` after each edit answers "which tests do I need to run for what I just changed" (grep finds names; Chisel knows which tests call the code you changed, and their callers) and gives the commands in `run`; run those tests, then `record_result` each one. Nothing to set up: the first read tool call on a project never analysed analyses it, then answers, and a read call after a commit brings the map up to HEAD before it answers (`map_refreshed` says so; `map_age` says how far behind an answer from an older map is), so `update` is rarely called by hand (over MCP it waits up to 90 s, `CHISEL_MCP_WAIT_SECS`; still running then, the reply is an error with `status: "building"` and the `job_id`, never an empty answer). After results are recorded, `diff_impact` says which reached tests have a result on this exact tree (`tested_on_tree`) and which do not (`not_run_on_tree`). A failure recorded becomes an issue; a pass on the same tree closes it as flaky, still listed by `issues`. Work in a git worktree? Pass `worktree_root` (CLI `--worktree`), or start the server inside the worktree: Chisel answers for that tree from the main checkout's snapshot. Committed work: `since: "main"`. When something needs doing, the response has a `status` (`building`: wait on its `job_id`; `stale_db`: call `update`), errors and not-ready answers are marked `isError`, and most responses suggest `next_steps`, naming only tools that are switched on. `chisel ready --json` says in one line whether Chisel can answer here now (a map behind HEAD is ready: the next read call refreshes it). The full calling contract is in [AGENTS.md](AGENTS.md). A ready-made Claude Code skill is in [skills/SKILL.md](skills/SKILL.md).
-
-## CLI in 30 seconds
+### CLI in 30 seconds
 
 ```bash
-chisel analyze .                           # build the graph (once; read commands keep it at HEAD)
-chisel diff-impact --json                  # tests touched by your changes (on a branch: since the merge-base with main)
-chisel diff-impact --since main            # every change since main, committed or not
-chisel diff-impact --worktree /path/to/wt  # the same, for another git worktree, from this checkout's snapshot
-chisel suggest-tests src/engine/analyze.rs # ranked tests for one file
-chisel triage                              # top risky files, untested code, stale tests
-chisel run -- pytest tests/                # run tests, enforce denominator honesty, and record pass/fail
-chisel warning-ceiling --scope lint --count 4 --json  # monotonic legacy warning burn-down ratchet
-chisel ready --json                        # one line: can Chisel answer here now, and what to run if not
+chisel analyze .                                       # build snapshot once (read calls keep it at HEAD)
+chisel diff-impact --json                              # ranked tests, risk_tier, suppressions[], tool_ledger
+chisel diff-impact --since main                        # all changes since merge-base with main
+chisel diff-impact --worktree /path/to/wt              # answer for a linked worktree from main's snapshot
+chisel suggest-tests src/engine/analyze.rs             # ranked tests for one file
+chisel triage                                          # risky files, R0/R1/R2 risk_tier, gaps, stale tests
+chisel run -- pytest tests/                            # run tests, enforce denominator honesty, capture issues
+chisel warning-ceiling --scope lint --count 4 --json   # monotonic legacy warning burn-down ratchet
+chisel hook-install --host agy --write                 # install AGY capture/brief hooks (or omit --host for Claude)
+chisel ready --json                                    # one-line readiness check
 ```
 
-`chisel --help` lists every command and `chisel <command> --help` shows its flags. With `--json`, branch on `status`: `error` and `git_error` exit 1, a usage error (unknown command or flag) exits 2, everything else exits 0.
+With `--json`, branch on `status`: `error` and `git_error` exit 1, usage errors exit 2, everything else exits 0.
 
-## MCP tools
+### What's new in v0.28.0 (Section 2 Evolution)
+
+- **Contract 5 deterministic `R0`/`R1`/`R2` blast-radius risk tiers (`src/risk_tier.rs`):** Emitted on `diff_impact`, `risk_map`, and `triage` with `risk_tier`, `elevation_reasons`, and `verification_contract` (`required_oracles` + `critic_blocking_scope`: `enforce_full_sanitizer_matrix`, `enforce_adversarial_gate_redteam`, `enforce_zero_silent_p2`, `max_remediation_cycles`), combining 6-signal quantitative risk scores with deterministic path/secret-config (`.gitleaks.toml`, `.gitleaksignore`, auth/gate paths), import-cycle, public-API-with-callers, and diff-content elevation rules.
+- **Contract 1 5-state `tool_ledger` (`src/gate_checks.rs`):** Uniform `{tool, status, evidence}` entries (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`) emitted across `diff_impact`, `chisel run`, and `warning-ceiling`.
+- **IDEA-12 Control 1 diff-scoped suppression guard (`src/gate_checks.rs`):** Scans added diff lines for bypass directives (`#[allow(`, `#[ignore]`, `# noqa`, `type: ignore`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `//nolint`, `NOLINT`, `.skip(`, `@pytest.mark.skip`, `t.Skip`, `--no-verify`, `gitleaks:allow`), reporting `suppressions[]` and a `diff_suppression_guard` ledger status (`FAIL` on hits).
+- **PA-02 `#103` monotonic warning ceiling ratchet (`chisel warning-ceiling`):** Records baseline warning counts per scope, ratchets down automatically on reduction, and exits 1 if observed warnings exceed the ceiling.
+- **Contract 4 5-way failure taxonomy & deterministic `next_role` routing (`src/engine/issues.rs`):** Classifies failures into `deterministic_regression`, `intermittent_flake`, `mutation_survivor`, `slo_regression`, or `harness_or_fixture_defect` with deterministic `next_role` (`builder`, `runner`, `debugger`, `coordinator`, `human`), emitted on `issues` (both `all=false` and `all=true`) and `issue`.
+- **IDEA-12 Control 2 denominator honesty (`src/test_output.rs`, `src/run_cmd.rs`):** Parses `executed`, `passed`, `failed`, and `skipped` across 6 runners (cargo test, pytest, Jest, Vitest, go test, node:test) and fails closed on `executed == 0` or skipped tests.
+- **Polyglot transitive callers (`src/engine/callers.rs`, `src/engine/polyglot_callers.rs`):** Cross-file caller graph resolution across **Rust, C/C++, Python, TS/JS, and Go**.
+- **Bonus `#18` Git lock hygiene & AGY host support:** Read-only `git` subprocesses pass `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` (`src/git.rs`); `chisel capture --hook` supports AGY camelCase `PostToolUse` payloads + transcript fallback; `chisel hook-install --host agy` configures `.agents/hooks.json`; `GEMINI.md` fallback for `agent-tools` group config (`src/tool_groups.rs`).
+
+### MCP tools
 
 Chisel exposes **29 MCP tools** across **6 groups** (**22 read-only** tools carrying `readOnlyHint: true`; **21 exposed** in the default Mem-Harness profile with `locks`, `start_job`, and `optimize_storage` disabled).
 
 | Tool | Answers |
 |---|---|
-| `analyze`, `update` | Build or incrementally refresh the snapshot; they block until done (`waitSeconds` for an early `job_id`). `job_status` waits for a job and returns its result; `cancel_job` stops one; `start_job` starts one without waiting. |
-| `diff_impact` | Which tests do I need to run for what I just changed? Tests you changed first, then tests that call the changed functions and tests of their callers (across Rust, C/C++, Python, TS/JS, and Go), ranked by how much of the change they reach. Guard tests and always-run rules come per test file in `guards`. `run` holds narrow commands. Also emits deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, `verification_contract`, diff-scoped `suppressions[]`, and a 5-state `tool_ledger`. `since` covers committed work. Once results are recorded, `not_run_on_tree` lists the reached tests with no result on this tree. |
-| `impact`, `suggest_tests` | Which tests cover these files, ranked? |
-| `triage`, `risk_map`, `test_gaps` | Where is risk: churn, coupling, coverage gaps, one-author code, flaky tests, plus deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, and `verification_contract`? |
-| `churn`, `coupling`, `history` | How often does this change, and what changes with it? `coupling` with `branches` (CLI `--branches`): which files do two or more live branches change, since their merge-base with main (the files that conflict at every merge)? |
-| `ownership`, `who_reviews` | Who wrote it, and who maintains it now? |
-| `stale_tests` | Which tests point at code that no longer exists? |
-| `record_result`, `stats`, `optimize_storage` | Feed results back (with a failure's message and the OS; every result keeps the git tree it ran against, a pass the commit too, so a pass on uncommitted work still matches once that work is committed; the reply carries `evidence`, the pointer an Adsertio claim takes as it is; a failure opens an issue), read counts and which tests have not passed since a commit or never ran on an OS, compact the snapshot. |
-| `issues`, `issue`, `trace` | Which tests are failing (classified into 5 deterministic failure classes with `next_role` routing), what probably broke them, and what fixed them before. |
-| `acquire_file_lock` and five more lock tools | Advisory locks with a `purpose` note so parallel agents see who is editing what. |
+| `analyze`, `update` | Build or incrementally refresh the snapshot; block until done (`waitSeconds` returns early `job_id`). `job_status` waits for a job; `cancel_job` stops one; `start_job` queues without waiting. |
+| `diff_impact` | Which tests to run for what changed? Changed tests first, then direct and transitive callers (Rust, C/C++, Python, TS/JS, Go), guard tests (`guards`), narrow `run` commands, deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, `verification_contract`, diff-scoped `suppressions[]`, 5-state `tool_ledger`, plus `tested_on_tree` / `not_run_on_tree`. |
+| `impact`, `suggest_tests` | Which tests cover specified files, ranked? |
+| `triage`, `risk_map`, `test_gaps` | Where is risk: churn, coupling, coverage gaps, single-author code, flaky trends, plus deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, and `verification_contract`? |
+| `churn`, `coupling`, `history` | How often does code change, and what changes together? `coupling` with `branches` (`--branches`) finds files edited across two or more live branches. |
+| `ownership`, `who_reviews` | Who authored and maintains this code? |
+| `stale_tests` | Which tests reference code that no longer exists? |
+| `record_result`, `stats`, `optimize_storage` | Record test outcomes (git `tree`, `dirty`, OS, Adsertio `evidence` pointer, auto-issue open/close/flaky), inspect counts / `not_passed_since` / `not_run_on`, compact snapshot. |
+| `issues`, `issue`, `trace` | Open/flaky failures classified into 5 deterministic failure classes with `next_role` routing, ranked suspects, and fix history. |
+| `acquire_file_lock` (+ 5 lock tools) | Advisory locks with `purpose` notes so parallel agents coordinate edits. |
 
-## Tool groups
+### Tool groups
 
-Every MCP tool belongs to one group. When Chisel runs next to other tools that already cover a feature, switch that group off so its schemas stop taking context. `CHISEL_TOOLS` lists what to keep (groups or tool names, `all` allowed); `CHISEL_DISABLE` lists what to hide and is applied after it. `core` is always on. Empty values count as unset; with neither set, nothing changes. The CLI is not affected.
+Every MCP tool belongs to one group. `CHISEL_TOOLS` (allowlist, `all` allowed) and `CHISEL_DISABLE` (applied after `CHISEL_TOOLS`) filter the MCP listing only; `core` is always on; CLI is unaffected. Unknown names or disabling `core` in env vars exit 2 at startup; calling a hidden tool returns `isError` naming the switch to change. Under `MEM_HARNESS=1`, hints prefix tool names with `MEM_HARNESS_TOOL_PREFIX` and never name hidden tools.
 
 | Group | Tools | Overlaps with |
 |---|---|---|
@@ -90,13 +140,9 @@ Every MCP tool belongs to one group. When Chisel runs next to other tools that a
 "env": {"CHISEL_DISABLE": "locks,history"}
 ```
 
-An unknown name, or `core` (or a core tool) in `CHISEL_DISABLE`, stops the server with exit code 2 and a one-line message listing the valid groups and tools. Calling a hidden tool returns an error that says which variable to change. No hint or `next_steps` entry names a hidden tool. In `tools/list`, tools that change nothing but Chisel's own rebuildable snapshot carry `"annotations": {"readOnlyHint": true}`: every reader, `analyze`, `update`, `job_status` and the lock checks; not `record_result`, `start_job`, `cancel_job`, `optimize_storage` or the lock writers.
+#### Choosing groups & always-run guards (for agents)
 
-Behind Mem-Harness (`MEM_HARNESS=1`), tool names in hints, summaries and `next_steps` carry `MEM_HARNESS_TOOL_PREFIX` (`chisel_diff_impact`), the instructions leave out standalone set-up advice, and the server's working directory is the project even when it is not a git repository.
-
-### Choosing groups (for agents)
-
-Write the choice into the project's root `AGENTS.md`; Chisel re-reads it on each request and tells the client when its tool list changes:
+Configure per project in the root `AGENTS.md` (or `GEMINI.md` fallback when `AGENTS.md` is absent); Chisel live-reloads changes via `notifications/tools/list_changed`:
 
 ````markdown
 ```agent-tools
@@ -104,11 +150,7 @@ chisel: disable locks, history
 ```
 ````
 
-Turn off `locks` when one agent works on the project or CoordinationHub/Trammel manages claims, `history` when you read git history yourself, `risk` when you only need which tests to run, `maintenance` when `analyze` is quick, and `issues` when no test-capture hook runs in the project. Bad names become warnings in the `initialize` instructions, never errors. Env vars override the file key by key. See [AGENTS.md](AGENTS.md#choosing-groups).
-
-### Tests to always run
-
-Some tests no call graph reaches: a guard that reads every file under `src/` and asserts on the text, a tool dispatched by its name. Name them in the same block, and `diff_impact` lists them in `guards` (`source: always_run`, one entry per test file) whenever a changed file matches:
+Declare guard tests that no call graph reaches in the same block (`diff_impact` emits them in `guards` with `source: always_run`, alongside auto-detected `reads_source` guards for `env!("CARGO_MANIFEST_DIR")` / `include_str!`):
 
 ````markdown
 ```agent-tools
@@ -116,17 +158,11 @@ chisel: always-run crates/app/src/**, scripts/*.py -> crates/app/tests/disk_guar
 ```
 ````
 
-Paths take `*` (one folder) and `**` (any depth). Tests are a test file (all its tests), a test id (`path:name`) or a test name. Chisel also finds guards that build a folder from `env!("CARGO_MANIFEST_DIR")` or read a file with `include_str!`, and lists them in `guards` as `reads_source` when that folder changes. A detected scope is dropped when it is the project root or a folder holding two or more Cargo packages (`crates/**`); a crate's own folders (`crates/a/src/**`) are kept. A test that reads wider needs a rule. A guard file whose tests are all named runs as `cargo test -p <package> --test <name>`.
+Bad file lines warn in `initialize` and `stats` (never fatal); env vars override file lines key-by-key. See [AGENTS.md](AGENTS.md#choosing-groups).
 
-## Issues and traceability
+### Issues & zero-token traceability
 
-Chisel logs test failures as issues with no model tokens spent. A Claude Code `PostToolUse` hook pipes every test run the agent makes (cargo test, pytest, Jest, Vitest, go test, node:test) into `chisel capture`, which parses failing tests, records each result, and keeps one issue per distinct failure:
-
-- **Dedupe:** test id plus the error with numbers, paths, addresses and times stripped. Repeats raise a count.
-- **Suspects:** the code the failing test covers (its test edges) that changed since the test last passed, ranked by the size of the change, uncommitted edits, recency and churn, each with a one-line reason.
-- **Auto-close:** when the test passes again the issue closes with the fixing commit (or `uncommitted`) and the files changed since it failed. The same failure later reopens it.
-
-The hook prints nothing on success and one line for a new, reopened or fixed issue; it always exits 0 and does nothing in a project without a snapshot (run `chisel analyze` once). `chisel hook-install` prints the hooks and `chisel hook-install --write` merges them into `.claude/settings.local.json`:
+A `PostToolUse` hook pipes test runs (cargo test, pytest, Jest, Vitest, go test, node:test) into `chisel capture --hook`, deduplicating failures, ranking suspect code changes via test edges + git history, classifying into the 5-way taxonomy (`failure_class` + `next_role`), and auto-closing when the test passes again. `chisel hook-install --write` installs into `.claude/settings.local.json` (`--host agy --write` installs into `.agents/hooks.json`):
 
 ```json
 {"hooks": {
@@ -135,31 +171,19 @@ The hook prints nothing on success and one line for a new, reopened or fixed iss
 }}
 ```
 
-The SessionStart line prints at most two lines, and only when issues are open. Agents read issues through the `issues` group: `issues` (compact rows, about 150 bytes each), `issue` (suspects, occurrences, excerpt, fix) and `trace` (what broke in a file or function and what fixed it). Without hooks, `chisel run -- <test command>` runs the tests and captures them the same way.
+Without hooks, `chisel run -- <test command>` executes tests, enforces denominator honesty, emits `tool_ledger`, and captures results identically.
 
-## How it works
+### How it works
 
-1. **Scan.** `git ls-files` lists code. A built-in extractor (no tree-sitter) finds functions, classes, and tests in Python, JS/TS, Go, Rust, Java, Kotlin, C#, C/C++, Swift, PHP, Ruby, and Dart, and recognises pytest, Jest, Playwright, Go test, Rust `#[test]`, JUnit, xUnit, XCTest, PHPUnit, RSpec, gtest, and Dart test.
-2. **Link.** Each test's imports and calls become edges to the code units they reach; in a Cargo workspace only units in crates the test's crate depends on. Rust calls resolve by type and path, not by name: `GlyphAtlas::new`, `self.atlas.clear()` and `let a = Atlas::new(); a.glyph()` reach that type's methods, `Default::default()` and std methods on unknown values reach nothing, and a rare name matched only by name weighs half. A closure or parameter the test binds itself is not a call, and `std::fs::write` is not the project's `write`. Imports between code files form a second graph that `diff_impact` walks for indirect hits, and it follows callers of the changed functions one or two calls up (`depth`, default 2).
-3. **Mine git.** One `git log --numstat` and one `git log -p` stream give churn, co-change coupling, per-function history and authorship. Chisel replays git's own `-L` and blame rules over the stream instead of starting git once per function and per file.
-4. **Store.** Everything lands in one JSON snapshot, `.chisel/store`, written atomically under a cross-process lock. `update` re-reads only changed files and the commits since the analysed HEAD; read tools run it themselves when HEAD has moved.
-5. **Answer.** Queries read the snapshot, so most calls return in milliseconds; `diff_impact` also asks git what changed. Each hunk names the function or test whose lines it touches. A test reaching three changed functions ranks above one reaching a helper hundreds of tests call; past `limit` the rest is summarised per package with a command each.
-6. **Worktrees.** With `worktree_root`, a copy of the snapshot under `.chisel/overlays/` is brought in line with that worktree (only files whose content differs are re-indexed) and answers for it; main's snapshot is never written. The reply adds `worktree` and `overlay_files`.
+1. **Scan (`src/extract/`):** Lists code via `git --no-optional-locks ls-files` and extracts functions, classes, and tests across Python, JS/TS, Go, Rust, Java, Kotlin, C#, C/C++, Swift, PHP, Ruby, and Dart (built-in syntax scanners, no tree-sitter).
+2. **Link (`src/engine/resolve.rs`, `callers.rs`, `polyglot_callers.rs`):** Resolves test calls/imports to code units (type/path-aware for Rust, Cargo-workspace-scoped) and walks transitive callers (`depth` 1–3) across Rust, C/C++, Python, TS/JS, and Go.
+3. **Mine Git (`src/history.rs`, `src/engine/history_churn.rs`):** Replays git's `-L` and blame rules in-process over a single batched `git log --numstat` + `git log -p` stream.
+4. **Store (`src/store.rs`):** Atomic temp-file + fsync + rename to `.chisel/store` under a cross-process lock; worktree overlays live under `.chisel/overlays/<hash>/`.
+5. **Gate & Answer (`src/risk_tier.rs`, `src/gate_checks.rs`, `src/engine/selection.rs`):** Evaluates `R0`/`R1`/`R2` risk tiers, diff suppressions, honest `tool_ledger`, and compact ranked test commands. Scores are heuristics — inspect `_meta.uniform_components` before trusting composite risk scores.
 
-Scores are heuristics. Read `_meta.uniform_components` before trusting a composite risk score.
+### Benchmarks
 
-## More
-
-- [AGENTS.md](AGENTS.md): statuses, environment variables, sharding, scale limits
-- [docs/AGENT_PLAYBOOK.md](docs/AGENT_PLAYBOOK.md) and [docs/LLM_CONTRACT.md](docs/LLM_CONTRACT.md): how an agent should call Chisel
-- [docs/CUSTOM_EXTRACTORS.md](docs/CUSTOM_EXTRACTORS.md): plug in your own extractor executable
-- [docs/ZERO_DEPS.md](docs/ZERO_DEPS.md): why there are no crates
-- [ARCHITECTURE.md](ARCHITECTURE.md): module map
-- `chisel migrate path/to/chisel.db` copies recorded results from a Python-era SQLite database into the snapshot.
-
-## Benchmarks
-
-Timed on this machine: Linux 6.12.94+, 4 vCPUs, Intel Xeon, 15.6 GiB RAM, Rust 1.97.0, Python 3.12.3. Five runs per command. The figure is the median in milliseconds, with the minimum and maximum in parentheses. The small repo is a two-file Python sample. The large repo is the `django` package from django/django (about 1000 code files) plus 80 of its test modules, with history split into commits of at most 100 paths so a shallow-clone boundary commit does not pair every file with every other file. Peak RSS and the raw log are in [`scripts/benchmark_results.md`](scripts/benchmark_results.md). Reproduce with `cargo run --release --example benchmark_parity` (arguments at the top of [`examples/benchmark_parity.rs`](examples/benchmark_parity.rs)).
+Measured on Linux 6.12.94+, 4 vCPUs, Xeon, 15.6 GiB RAM, Rust 1.97.0, 5 runs, median ms (min–max). Small = 2-file Python sample; large = Django (~1,000 code files + 80 test modules, 829 test units). Full log in [`scripts/benchmark_results.md`](scripts/benchmark_results.md); reproduce with `cargo run --release --example benchmark_parity`.
 
 | Command | Python small | Rust small | Python large | Rust large |
 |---|---:|---:|---:|---:|
@@ -176,8 +200,19 @@ Timed on this machine: Linux 6.12.94+, 4 vCPUs, Intel Xeon, 15.6 GiB RAM, Rust 1
 | coupling | 64.3 (63.3–65.5) | 0.6 (0.6–0.7) | 64.1 (63.3–66.1) | 47.7 (41.8–53.4) |
 | stats | 64.8 (63.8–66.3) | 0.6 (0.5–0.6) | 67.4 (66.5–68.6) | 46.0 (45.0–51.0) |
 
-On that large tree both snapshots have 829 test units, and the small sample has 1 on both sides. Rust is faster on every command in both trees.
+### Build, lint & test commands
 
-## License
+```bash
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --release --locked
+```
 
-MIT
+### Further documentation & license
+
+- **[AGENTS.md](AGENTS.md)** — Single-file agent guide (architecture map, statuses, invariants, Section 2 schemas, sharding, scale limits)
+- [ARCHITECTURE.md](ARCHITECTURE.md), [docs/AGENT_PLAYBOOK.md](docs/AGENT_PLAYBOOK.md), [docs/LLM_CONTRACT.md](docs/LLM_CONTRACT.md), [docs/CUSTOM_EXTRACTORS.md](docs/CUSTOM_EXTRACTORS.md), [docs/ZERO_DEPS.md](docs/ZERO_DEPS.md)
+- `chisel migrate path/to/chisel.db` copies recorded results from a legacy SQLite database into `.chisel/store`.
+
+MIT. See [LICENSE](LICENSE).
