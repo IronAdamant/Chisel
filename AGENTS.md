@@ -24,7 +24,7 @@ Chisel (`v0.28.0`) is the suite's **test impact analyzer, blast-radius risk-tier
 | `src/engine/issues.rs`, `src/test_output.rs`, `src/capture.rs`, `src/run_cmd.rs` | Issue capture/dedupe/suspects/auto-close, 5-way failure taxonomy (`FailureClass`) + `NextRole` routing, 6-runner output & skipped-test parser, Claude & AGY (`--host agy` + transcript fallback) hooks, `chisel run` |
 | `src/extract/`, `src/syntax.rs`, `src/cargo.rs` | Built-in extractors (Python, brace languages, Rust `#[test]`/`impl`/fields, imports/calls), Cargo workspace dependency scoping |
 | `src/git.rs`, `src/history.rs`, `src/engine/history_churn.rs`, `src/impact.rs` | Git subprocess wrapper (`--no-optional-locks` + `GIT_OPTIONAL_LOCKS=0`, rejects `-`-prefixed refs), batched `git log -p` in-process `-L`/blame replay, 6-signal risk math |
-| `src/store.rs`, `src/lock.rs`, `src/fswatch.rs`, `src/json.rs`, `src/hash.rs` | Atomic temp+fsync+rename `.chisel/store` snapshot, cross-process locks, OS file watch (inotify/kqueue/Windows), JSON & SHA-256 |
+| `src/store.rs`, `src/lock.rs`, `src/fswatch.rs`, `src/json.rs`, `src/hash.rs`, `src/velum/` | Atomic temp+fsync+rename `.chisel/store` snapshot, cross-process locks, OS file watch (inotify/kqueue/Windows), JSON & embedded Velum SHA-256 (`src/velum/crypto.rs`) |
 | `tests/risk_tier_and_gates.rs`, `tests/taxonomy_and_callers.rs`, `tests/surface_contract.rs`, `tests/tool_groups.rs`, `tests/oracle_parity.rs` | Wave 2F contract tests, README/catalog parity, zero-deps lockfile guard, `agent-tools` doc guard, schema & oracle parity |
 
 ## Hard invariants (never violate)

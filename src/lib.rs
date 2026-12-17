@@ -26,6 +26,7 @@ pub mod suppress;
 pub mod syntax;
 pub mod test_output;
 pub mod tool_groups;
+pub mod velum;
 
 pub use engine::Engine;
 pub use schemas::TOOL_NAMES;

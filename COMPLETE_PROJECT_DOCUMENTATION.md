@@ -64,7 +64,9 @@ Status values: `no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `er
 | `src/git.rs` | Git subprocess. |
 | `src/impact.rs` | Risk math. |
 | `src/json.rs` | JSON. |
-| `src/hash.rs` | SHA-256. |
+| `src/hash.rs` | SHA-256 wrapper backed by embedded `src/velum/crypto.rs`. |
+| `src/velum/mod.rs` | Verbatim Velum core subset module (`crypto.rs`). |
+| `src/velum/crypto.rs` | Verbatim embedded Velum SHA-256/crypto module (checked by `tests/velum_copy.rs`). |
 | `src/http.rs` | HTTP server. |
 | `src/mcp.rs` | Stdio MCP. |
 | `src/fswatch.rs` | OS directory watch. |
@@ -86,6 +88,7 @@ Status values: `no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `er
 | `tests/risk_tier_and_gates.rs` | Risk-tier, warning-ceiling, suppression, and README/catalog doc parity tests. |
 | `tests/suppression_guard.rs` | Syntax-aware suppression guard, `allows_with_reason`, `diff_impact` checkout/ref, and linked-worktree freshness tests. |
 | `tests/taxonomy_and_callers.rs` | 5-way failure taxonomy, test-count & skipped-test checks across 6 runners, git lock flags, and polyglot cross-file callers. |
+| `tests/velum_copy.rs` | Verifies verbatim hash of embedded `src/velum/crypto.rs` against Velum's pinned ledger. |
 | `tests/fixtures/oracle/` | Frozen JSON for the Python-era oracle. |
 | `tests/fixtures/languages/` | Small samples per language. |
 | `tests/fixtures/rust_crate/` | `src/lib.rs`, `src/a.rs`, `tests/a.rs`, and a `Cargo.toml`. |

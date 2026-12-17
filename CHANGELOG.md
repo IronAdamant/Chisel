@@ -19,6 +19,10 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The map follows HEAD across linked-worktree sessions (`src/engine/fresh.rs`, `src/engine/overlay.rs`, `src/engine/query.rs`):** Read calls naming `worktree_root` now also bring main's snapshot up to date (inline when cheap, else as a background `update` job) instead of leaving main behind and forcing every worktree overlay to re-index the full backlog. Also eliminated O(N^2) edge/churn/unit scans in `analyze_subset` for faster large-distance refreshes, and shortened default MCP refresh wait to 8 s so large catch-ups fall back promptly to a background job instead of stalling the call.
 - **Truthful `risk_tier` and real `required_oracles` (`src/risk_tier.rs`):** Removed false-positive R2 path tokens (`token`, `tokens`, `lock`, `locks`, `sign`, `sigillum`, `wire`, `proto`), downgraded import-cycle membership from R2 to R1, removed non-tool `diff_suppression_guard` from `required_oracles`, eliminated duplicated `risk_tier`/`elevation_reasons` inside `verification_contract`, and replaced private jargon (`enforce_zero_silent_p2`, `#107`, `denominator honesty`) with plain names (`sanitizers_required`, `gate_redteam_required`, `block_on_medium_findings`, `max_fix_rounds`).
 
+### Changed
+
+- **Embedded Velum core SHA-256 (`src/velum/crypto.rs`, `src/hash.rs`, `tests/velum_copy.rs`):** Replaced the local SHA-256 implementation in `src/hash.rs` with the verbatim embedded Velum core `crypto.rs` subset, verified by `velum embed-check` and `tests/velum_copy.rs`.
+
 ### Removed
 
 - **Legacy SQLite importer (`src/sqlite_import.rs`, `chisel migrate`, `tests/fixtures/legacy/chisel.sqlite`):** Removed the one-shot importer for pre-Rust SQLite `chisel.db` stores. Test results already in `.chisel/store` are unaffected; migrating from an old pre-Rust `chisel.db` is no longer supported.
