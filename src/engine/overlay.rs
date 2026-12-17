@@ -234,11 +234,14 @@ impl Engine {
     }
 
     /// Run `name` on the overlay for `wt`, refreshed first.
+    /// `main_job` is `Some(job_id)` when main's snapshot is behind and a background `update`
+    /// job is currently bringing main up to date.
     pub(super) fn dispatch_overlay(
         &mut self,
         name: &str,
         args: &Value,
         wt: PathBuf,
+        main_job: Option<String>,
     ) -> Result<Value, String> {
         self.store.reload()?;
         if !self.has_data() {
@@ -308,40 +311,67 @@ impl Engine {
             &wt,
             Some((self.project_dir.clone(), std::sync::Arc::new(same))),
         ));
-        let mut refreshed = overlay.update_whole();
+        let skip_overlay_refresh =
+            main_job.is_some() && !fresh && !matches!(name, "analyze" | "update");
+        let refreshed = if skip_overlay_refresh {
+            Ok(Value::object(vec![]))
+        } else {
+            let mut r = overlay.update_whole();
+            overlay.known_same.clear();
+            if r.is_ok() && !overlay.store.snapshot_path().is_file() {
+                // Nothing differed and nothing needed a new stamp: publish the copy as it is.
+                r = overlay.store.save().map_err(String::from).and(r);
+            }
+            r
+        };
         overlay.known_same.clear();
-        if refreshed.is_ok() && !overlay.store.snapshot_path().is_file() {
-            // Nothing differed and nothing needed a new stamp: publish the copy as it is.
-            refreshed = overlay.store.save().map_err(String::from).and(refreshed);
-        }
         let result = match refreshed {
             Ok(summary) if matches!(name, "analyze" | "update") => Ok(summary),
             Ok(_) => overlay.dispatch(name, &without_worktree(args)),
             Err(e) => Err(e),
         };
         let changed = overlay_files(&overlay, &dir);
-        // The overlay follows the worktree's HEAD; say so if it does not (a refresh that failed).
-        let age = match (
-            crate::store::meta_get(&overlay.store.doc, "analyzed_head"),
-            overlay.head_now(),
-        ) {
-            (Some(at), Some(head)) if at != head => {
-                let behind = overlay.git.count_between(&at, &head);
-                Some(format!(
-                    "{}; this answer is from the old map",
-                    age_text(&at, &head, behind)
-                ))
+        // The overlay follows the worktree's HEAD; say so if it does not (a background job
+        // catching up main, or a refresh that failed).
+        let stale_fields = if matches!(name, "analyze" | "update") {
+            Vec::new()
+        } else {
+            match (
+                crate::store::meta_get(&overlay.store.doc, "analyzed_head"),
+                overlay.head_now(),
+            ) {
+                (Some(at), Some(head)) if at != head => {
+                    let behind = overlay.git.count_between(&at, &head);
+                    let at_ts = analysed_at_of(&overlay.store.doc, &self.store.snapshot_path());
+                    let age_str = if let Some(id) = &main_job {
+                        let est = refresh_estimate(behind);
+                        let job_status = self.tool_name("job_status");
+                        let me = self.tool_name(name);
+                        format!(
+                            "{}; update job {id} started: about {est}; ask again in {est}, this answer is from the old map. Call {job_status} with job_id {id} once it ends, then {me} again.",
+                            age_text(&at, &head, behind)
+                        )
+                    } else {
+                        format!(
+                            "{}; this answer is from the old map",
+                            age_text(&at, &head, behind)
+                        )
+                    };
+                    behind_fields(age_str, behind, at_ts, main_job)
+                }
+                _ => Vec::new(),
             }
-            _ => None,
         };
-        self.overlays.insert(wt.clone(), overlay);
+        if !skip_overlay_refresh {
+            self.overlays.insert(wt.clone(), overlay);
+        }
         let result = result?;
         self.reply_meta = vec![
             ("worktree".into(), Value::String(display_path(&wt))),
             ("overlay_files".into(), Value::Int(changed as i64)),
         ];
-        if let Some(age) = age.filter(|_| !matches!(name, "analyze" | "update")) {
-            self.reply_meta.push(("map_age".into(), Value::String(age)));
+        for (k, v) in stale_fields {
+            self.reply_meta.push((k.into(), v));
         }
         Ok(self.with_reply_meta(result))
     }

@@ -13,6 +13,7 @@
 //! test file in `guards`, beside the ranked rows.
 
 use super::analyze::crate_dir;
+use super::overlay::display_path;
 use super::*;
 
 /// `tests/test_a.py` -> `tests.test_a`, the name `python -m unittest` takes.
@@ -934,8 +935,8 @@ impl Engine {
         callers.len()
     }
 
-    /// Compute Contract 5 (`risk_tier`, `elevation_reasons`, `verification_contract`),
-    /// IDEA-12 C1 (`suppressions`), and Contract 1 (`tool_ledger`) for the active `diff_impact`.
+    /// Compute risk tier, diff-added suppressions (`suppressions`, `allows_with_reason`),
+    /// checkout/ref context, and (when `verbose: true`) `verification_contract` and `tool_ledger`.
     fn diff_risk_and_gates(
         &mut self,
         all_rows: &[Value],
@@ -946,6 +947,7 @@ impl Engine {
         let sections = std::mem::take(&mut self.diff_sections);
         let untracked = std::mem::take(&mut self.diff_untracked);
         let changed_units = std::mem::take(&mut self.diff_changed_units);
+        let base_ref = self.diff_base_ref.take();
 
         let mut untracked_contents: Vec<(String, String)> = Vec::new();
         for rel in &untracked {
@@ -958,8 +960,16 @@ impl Engine {
                 }
             }
         }
-        let suppressions =
-            crate::gate_checks::scan_diff_suppressions(&sections, &untracked_contents);
+        let project_dir = self.project_dir.clone();
+        let read_new = |rel: &str| -> Option<String> {
+            let p = project_dir.join(rel);
+            let meta = fs::metadata(&p).ok()?;
+            if !meta.is_file() || meta.len() > 1024 * 1024 {
+                return None;
+            }
+            fs::read_to_string(&p).ok()
+        };
+        let scan = crate::suppress::scan_diff(&sections, &untracked_contents, &read_new);
         let cycle_files = self.snapshot_cycle_files();
 
         let untracked_map: HashMap<&str, &str> = untracked_contents
@@ -970,7 +980,7 @@ impl Engine {
             Vec::with_capacity(every_path.len());
         for path in &every_path {
             let added_lines: Vec<String> = if let Some(sec) = sections.get(path) {
-                crate::gate_checks::added_lines_from_section(sec)
+                crate::suppress::added_lines_from_section(sec)
                     .into_iter()
                     .map(|(_, line)| line)
                     .collect()
@@ -1032,67 +1042,23 @@ impl Engine {
             .collect();
         let assessment = crate::risk_tier::assess_diff(&inputs, impacted_test_files.len(), run);
 
-        let mut ledger = Vec::new();
-        if every_path.is_empty() {
-            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
-                "chisel_diff_impact",
-                crate::gate_checks::ToolStatus::NotRun,
-                "no changed paths against diff base",
-            ));
-            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
-                "diff_suppression_guard",
-                crate::gate_checks::ToolStatus::NotRun,
-                "no changed files to scan",
-            ));
-        } else {
-            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
-                "chisel_diff_impact",
-                crate::gate_checks::ToolStatus::Pass,
-                format!(
-                    "assessed {} path(s), {} impacted test(s), risk_tier={}",
-                    every_path.len(),
-                    all_rows.len() + guard_rows.len(),
-                    assessment.risk_tier.as_str()
-                ),
-            ));
-            if suppressions.is_empty() {
-                ledger.push(crate::gate_checks::ToolLedgerEntry::new(
-                    "diff_suppression_guard",
-                    crate::gate_checks::ToolStatus::Pass,
-                    format!(
-                        "0 suppression directives across {} changed file(s)",
-                        every_path.len()
-                    ),
-                ));
-            } else {
-                let first = &suppressions[0];
-                ledger.push(crate::gate_checks::ToolLedgerEntry::new(
-                    "diff_suppression_guard",
-                    crate::gate_checks::ToolStatus::Fail,
-                    format!(
-                        "{} newly added suppression directive(s); first: {} at {}:{}",
-                        suppressions.len(),
-                        first.pattern,
-                        first.file,
-                        first.line
-                    ),
-                ));
-            }
+        let mut out: Vec<(crate::json::SharedStr, Value)> = Vec::new();
+        out.push((
+            "checkout".into(),
+            Value::String(display_path(&self.project_dir)),
+        ));
+        if let Some(base_ref) = base_ref {
+            out.push(("base_ref".into(), Value::String(base_ref)));
         }
-        if assessment.risk_tier == crate::risk_tier::RiskTier::R0 {
-            ledger.push(crate::gate_checks::ToolLedgerEntry::new(
-                "probatio_mutate_diff",
-                crate::gate_checks::ToolStatus::NotRun,
-                "skipped per verification_contract (risk_tier=R0)",
-            ));
+        if let Some(head) = self.head_now() {
+            out.push(("head".into(), Value::String(head)));
         }
-
-        vec![
-            (
-                "risk_tier".into(),
-                Value::String(assessment.risk_tier.as_str().into()),
-            ),
-            (
+        out.push((
+            "risk_tier".into(),
+            Value::String(assessment.risk_tier.as_str().into()),
+        ));
+        if !assessment.elevation_reasons.is_empty() || self.diff_verbose {
+            out.push((
                 "elevation_reasons".into(),
                 Value::Array(
                     assessment
@@ -1102,25 +1068,98 @@ impl Engine {
                         .map(Value::String)
                         .collect(),
                 ),
+            ));
+        }
+        if !self.diff_verbose {
+            let extra_oracles: Vec<String> = assessment
+                .required_oracles
+                .iter()
+                .filter(|o| !run.iter().any(|r| r == *o))
+                .cloned()
+                .collect();
+            if !extra_oracles.is_empty() {
+                out.push((
+                    "required_oracles".into(),
+                    Value::Array(extra_oracles.into_iter().map(Value::String).collect()),
+                ));
+            }
+        }
+        out.push((
+            "suppressions".into(),
+            Value::Array(
+                scan.suppressions
+                    .iter()
+                    .map(crate::suppress::Finding::to_value)
+                    .collect(),
             ),
-            (
+        ));
+        if !scan.allows_with_reason.is_empty() {
+            let total = scan.allows_with_reason.len();
+            let capped: Vec<Value> = scan
+                .allows_with_reason
+                .iter()
+                .take(crate::suppress::MAX_ALLOWS_WITH_REASON)
+                .map(crate::suppress::Finding::to_value)
+                .collect();
+            out.push(("allows_with_reason".into(), Value::Array(capped)));
+            if total > crate::suppress::MAX_ALLOWS_WITH_REASON {
+                out.push(("allows_with_reason_total".into(), Value::Int(total as i64)));
+            }
+        }
+        if self.diff_verbose {
+            out.push((
                 "verification_contract".into(),
                 assessment.verification_contract_value(),
-            ),
-            (
-                "suppressions".into(),
-                Value::Array(
-                    suppressions
-                        .iter()
-                        .map(crate::gate_checks::SuppressionHit::to_value)
-                        .collect(),
-                ),
-            ),
-            (
+            ));
+            let mut ledger = Vec::new();
+            if every_path.is_empty() {
+                ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                    "chisel_diff_impact",
+                    crate::gate_checks::ToolStatus::NotRun,
+                    "no changed paths against diff base",
+                ));
+            } else {
+                let sup_note = if scan.suppressions.is_empty() {
+                    "0 suppressions".to_string()
+                } else {
+                    let first = &scan.suppressions[0];
+                    format!(
+                        "{} suppression(s); first: {} at {}:{}",
+                        scan.suppressions.len(),
+                        first.kind.as_str(),
+                        first.file,
+                        first.line
+                    )
+                };
+                ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                    "chisel_diff_impact",
+                    if scan.suppressions.is_empty() {
+                        crate::gate_checks::ToolStatus::Pass
+                    } else {
+                        crate::gate_checks::ToolStatus::Fail
+                    },
+                    format!(
+                        "assessed {} path(s), {} impacted test(s), risk_tier={}, {}",
+                        every_path.len(),
+                        all_rows.len() + guard_rows.len(),
+                        assessment.risk_tier.as_str(),
+                        sup_note
+                    ),
+                ));
+            }
+            if assessment.risk_tier == crate::risk_tier::RiskTier::R0 {
+                ledger.push(crate::gate_checks::ToolLedgerEntry::new(
+                    "probatio_mutate_diff",
+                    crate::gate_checks::ToolStatus::NotRun,
+                    "not required for risk_tier=R0",
+                ));
+            }
+            out.push((
                 "tool_ledger".into(),
                 crate::gate_checks::ledger_to_value(&ledger),
-            ),
-        ]
+            ));
+        }
+        out
     }
 
     /// The `diff_impact` reply: rows that fit within `limit`, the guard tests folded per file
@@ -1145,6 +1184,7 @@ impl Engine {
                     self.diff_sections.clear();
                     self.diff_untracked.clear();
                     self.diff_changed_units.clear();
+                    self.diff_base_ref = None;
                 }
                 return Value::Object(pairs);
             }

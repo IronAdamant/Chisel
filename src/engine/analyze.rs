@@ -413,6 +413,7 @@ impl Engine {
         if let Ok(head) = git.head_sha() {
             store::meta_set(&mut self.store.doc, "analyzed_head", &head);
         }
+        store::meta_set(&mut self.store.doc, "analyzed_at", &now_iso_utc());
         store::meta_set(
             &mut self.store.doc,
             "analyzer_version",
@@ -525,6 +526,7 @@ impl Engine {
             .filter(|_| self.directory.is_none() && self.only_files.is_none());
         if let Some(h) = &new_head {
             store::meta_set(&mut self.store.doc, "analyzed_head", h);
+            store::meta_set(&mut self.store.doc, "analyzed_at", &now_iso_utc());
         }
         let mut before: HashMap<String, (String, i64, i64, f64)> = HashMap::new();
         for row in self.store.rows("file_hashes") {
@@ -773,17 +775,26 @@ impl Engine {
                 scope.push(path.clone());
             }
         }
+        let scope_set: std::collections::HashSet<&str> = scope.iter().map(|s| s.as_str()).collect();
         let mut churn_rows: Vec<Value> = self
             .store
             .array("churn")
             .into_iter()
             .filter(|row| {
                 let file = row.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
-                !scope.iter().any(|s| s == file)
+                !scope_set.contains(file)
             })
             .collect();
         let now = impact::now_unix();
         let commit_files = self.store.array("commit_files");
+        let mut commit_files_by_path: HashMap<&str, Vec<&Value>> = HashMap::new();
+        for row in &commit_files {
+            if let Some(p) = row.get("path").and_then(|v| v.as_str()) {
+                if scope_set.contains(p) {
+                    commit_files_by_path.entry(p).or_default().push(row);
+                }
+            }
+        }
         for rel in &scope {
             let mut dates = Vec::new();
             let mut ins = 0i64;
@@ -791,21 +802,20 @@ impl Engine {
             let mut authors = BTreeSet::new();
             let mut last = String::new();
             let mut count = 0i64;
-            for row in &commit_files {
-                if row.get("path").and_then(|v| v.as_str()) != Some(rel.as_str()) {
-                    continue;
-                }
-                let date = row.get("date").and_then(|v| v.as_str()).unwrap_or("");
-                if impact::parse_iso_unix(date).is_some() {
-                    count += 1;
-                    dates.push(date.to_string());
-                    if let Some(a) = row.get("author").and_then(|v| v.as_str()) {
-                        authors.insert(a.to_string());
-                    }
-                    ins += row.get("insertions").and_then(|v| v.as_i64()).unwrap_or(0);
-                    del += row.get("deletions").and_then(|v| v.as_i64()).unwrap_or(0);
-                    if last.is_empty() || date > last.as_str() {
-                        last = date.to_string();
+            if let Some(rows) = commit_files_by_path.get(rel.as_str()) {
+                for row in rows {
+                    let date = row.get("date").and_then(|v| v.as_str()).unwrap_or("");
+                    if impact::parse_iso_unix(date).is_some() {
+                        count += 1;
+                        dates.push(date.to_string());
+                        if let Some(a) = row.get("author").and_then(|v| v.as_str()) {
+                            authors.insert(a.to_string());
+                        }
+                        ins += row.get("insertions").and_then(|v| v.as_i64()).unwrap_or(0);
+                        del += row.get("deletions").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if last.is_empty() || date > last.as_str() {
+                            last = date.to_string();
+                        }
                     }
                 }
             }
@@ -825,16 +835,25 @@ impl Engine {
         }
         if !skip_unit {
             let stored_units = self.store.array("code_units");
+            let mut units_needed: HashMap<&str, Vec<CodeUnit>> = HashMap::new();
+            for u in &stored_units {
+                if let Some(fp) = u.get("file_path").and_then(|v| v.as_str()) {
+                    if scope_set.contains(fp) && !units_by_file.contains_key(fp) {
+                        units_needed
+                            .entry(fp)
+                            .or_default()
+                            .push(code_unit_from_row(u));
+                    }
+                }
+            }
             for rel in &scope {
                 if units_by_file.contains_key(rel) {
                     continue;
                 }
-                let extracted = stored_units
-                    .iter()
-                    .filter(|u| u.get("file_path").and_then(|v| v.as_str()) == Some(rel.as_str()))
-                    .map(code_unit_from_row)
-                    .collect();
-                units_by_file.insert(rel.clone(), extracted);
+                units_by_file.insert(
+                    rel.clone(),
+                    units_needed.remove(rel.as_str()).unwrap_or_default(),
+                );
             }
             unit_tasks = unit_log_tasks(&scope, &units_by_file);
         }
@@ -869,44 +888,52 @@ impl Engine {
                 .cloned()
                 .collect();
             let mut tests_to_rebuild = changed_tests.clone();
+            let mut tests_to_rebuild_set: std::collections::HashSet<String> =
+                tests_to_rebuild.iter().cloned().collect();
             let prior_tests = self.store.array("test_units");
+            let prior_test_files: std::collections::HashSet<&str> = prior_tests
+                .iter()
+                .filter_map(|u| u.get("file_path").and_then(|v| v.as_str()))
+                .collect();
             for path in &changed_sources {
                 let fresh = units_by_file
                     .get(path)
                     .is_some_and(|units| units.iter().any(|u| is_test_unit_type(&u.unit_type)));
-                let prior = prior_tests
-                    .iter()
-                    .any(|u| u.get("file_path").and_then(|v| v.as_str()) == Some(path.as_str()));
-                if fresh || prior {
+                if (fresh || prior_test_files.contains(path.as_str()))
+                    && tests_to_rebuild_set.insert(path.clone())
+                {
                     tests_to_rebuild.push(path.clone());
                 }
             }
+            let changed_sources_set: std::collections::HashSet<&str> =
+                changed_sources.iter().map(|s| s.as_str()).collect();
+            let removed_set: std::collections::HashSet<&str> =
+                removed.iter().map(|s| s.as_str()).collect();
             if !changed_sources.is_empty() || !removed.is_empty() {
-                let known_tests = self.store.array("test_units");
-                for edge in self.store.array("test_edges") {
+                let test_file_by_id: HashMap<&str, &str> = prior_tests
+                    .iter()
+                    .filter_map(|unit| {
+                        Some((unit.get("id")?.as_str()?, unit.get("file_path")?.as_str()?))
+                    })
+                    .collect();
+                for edge in self.store.rows("test_edges") {
                     let code_id = edge.get("code_id").and_then(|v| v.as_str()).unwrap_or("");
                     let code_file = edge.get("code_file").and_then(|v| v.as_str()).unwrap_or("");
-                    let targets_changed = changed_sources
-                        .iter()
-                        .any(|path| code_id.starts_with(&format!("{path}:")));
-                    let targets_removed = removed.iter().any(|path| {
-                        code_file == path.as_str() || code_id.starts_with(&format!("{path}:"))
-                    });
+                    let code_prefix = code_id.split_once(':').map(|(f, _)| f).unwrap_or("");
+                    let targets_changed = changed_sources_set.contains(code_prefix);
+                    let targets_removed =
+                        removed_set.contains(code_file) || removed_set.contains(code_prefix);
                     if !targets_changed && !targets_removed {
                         continue;
                     }
                     let tid = edge.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
-                    let Some(test_file) = known_tests
-                        .iter()
-                        .find(|unit| unit.get("id").and_then(|v| v.as_str()) == Some(tid))
-                        .and_then(|unit| unit.get("file_path").and_then(|v| v.as_str()))
-                    else {
+                    let Some(&test_file) = test_file_by_id.get(tid) else {
                         continue;
                     };
-                    if removed.iter().any(|path| path == test_file) {
+                    if removed_set.contains(test_file) {
                         continue;
                     }
-                    if !tests_to_rebuild.iter().any(|path| path == test_file) {
+                    if tests_to_rebuild_set.insert(test_file.to_string()) {
                         tests_to_rebuild.push(test_file.to_string());
                     }
                 }
@@ -940,7 +967,7 @@ impl Engine {
                     .filter(|u| {
                         u.get("file_path")
                             .and_then(|v| v.as_str())
-                            .is_none_or(|p| !tests_to_rebuild.iter().any(|c| c == p))
+                            .is_none_or(|p| !tests_to_rebuild_set.contains(p))
                     })
                     .collect();
                 test_units.extend(fresh_units);
@@ -951,13 +978,10 @@ impl Engine {
                     .filter(|e| {
                         let tid = e.get("test_id").and_then(|v| v.as_str()).unwrap_or("");
                         let code_id = e.get("code_id").and_then(|v| v.as_str()).unwrap_or("");
-                        let rebuilt_test = tests_to_rebuild
-                            .iter()
-                            .any(|c| tid.starts_with(&format!("{c}:")));
-                        let replaced_target = changed_sources
-                            .iter()
-                            .any(|path| code_id.starts_with(&format!("{path}:")));
-                        !rebuilt_test && !replaced_target
+                        let test_prefix = tid.split_once(':').map(|(f, _)| f).unwrap_or("");
+                        let code_prefix = code_id.split_once(':').map(|(f, _)| f).unwrap_or("");
+                        !tests_to_rebuild_set.contains(test_prefix)
+                            && !changed_sources_set.contains(code_prefix)
                     })
                     .collect();
                 edges.extend(fresh_edges);
@@ -968,7 +992,7 @@ impl Engine {
                     .filter(|r| {
                         r.get("test_file")
                             .and_then(|v| v.as_str())
-                            .is_none_or(|p| !tests_to_rebuild.iter().any(|c| c == p))
+                            .is_none_or(|p| !tests_to_rebuild_set.contains(p))
                     })
                     .collect();
                 static_rows.extend(fresh_static);
@@ -1015,7 +1039,6 @@ impl Engine {
             }
             self.store.doc.insert("churn", Value::Array(churn_rows));
 
-            let in_scope = |path: &str| scope.iter().any(|s| s == path);
             let mut blame_rows: Vec<Value> = self
                 .store
                 .array("blame")
@@ -1023,7 +1046,7 @@ impl Engine {
                 .filter(|row| {
                     row.get("file_path")
                         .and_then(|v| v.as_str())
-                        .is_none_or(|p| !in_scope(p))
+                        .is_none_or(|p| !scope_set.contains(p))
                 })
                 .collect();
             let mut hash_rows: Vec<Value> = self
@@ -1033,20 +1056,21 @@ impl Engine {
                 .filter(|row| {
                     row.get("file_path")
                         .and_then(|v| v.as_str())
-                        .is_none_or(|p| !in_scope(p))
+                        .is_none_or(|p| !scope_set.contains(p))
                 })
                 .collect();
+            let mut scope_hashes: HashMap<&str, String> = HashMap::with_capacity(scope.len());
             for rel in &scope {
                 let abs = self.project_dir.join(rel);
                 let content = fs::read(&abs).unwrap_or_default();
-                hash_rows.push(HashedFile::from_path(&abs, &content).row(rel));
+                let hashed = HashedFile::from_path(&abs, &content);
+                scope_hashes.insert(rel.as_str(), hashed.hash.clone());
+                hash_rows.push(hashed.row(rel));
             }
             for (rel, blocks) in scope.iter().zip(history.blames) {
-                let hash = hash_rows
-                    .iter()
-                    .rev()
-                    .find(|h| h.get("file_path").and_then(|v| v.as_str()) == Some(rel.as_str()))
-                    .and_then(|h| h.get("hash").and_then(|v| v.as_str()))
+                let hash = scope_hashes
+                    .get(rel.as_str())
+                    .map(String::as_str)
                     .unwrap_or("");
                 for b in blocks {
                     blame_rows.push(Value::object(vec![
@@ -2597,63 +2621,6 @@ impl Engine {
             self.store.doc.insert("test_results", Value::Array(kept));
         }
         removed
-    }
-
-    /// Copy recorded results out of a legacy SQLite `chisel.db` into the snapshot.
-    pub fn migrate_legacy(&mut self, db: &std::path::Path) -> Result<Value, String> {
-        let rows = crate::sqlite_import::read_test_results(db)?;
-        let mut added = 0i64;
-        let mut skipped = 0i64;
-        self.store
-            .edit_and_save(|doc| {
-                let existing: Vec<Value> = doc
-                    .get("test_results")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.to_vec())
-                    .unwrap_or_default();
-                for row in &rows {
-                    let id = normalize_test_id(&row.test_id);
-                    let dup = existing
-                        .iter()
-                        .chain(
-                            doc.get("test_results")
-                                .and_then(|v| v.as_array())
-                                .into_iter()
-                                .flatten(),
-                        )
-                        .any(|old| {
-                            old.get("test_id").and_then(|v| v.as_str()) == Some(id.as_str())
-                                && (old
-                                    .get("recorded_at")
-                                    .and_then(|v| v.as_f64())
-                                    .unwrap_or(-1.0)
-                                    - row.recorded_at)
-                                    .abs()
-                                    < 0.5
-                        });
-                    if dup {
-                        skipped += 1;
-                        continue;
-                    }
-                    append_test_result_full(
-                        doc,
-                        &row.test_id,
-                        row.passed,
-                        row.recorded_at,
-                        row.duration_ms,
-                        None,
-                        None,
-                    );
-                    added += 1;
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Value::object(vec![
-            ("imported".into(), Value::Int(added)),
-            ("skipped".into(), Value::Int(skipped)),
-            ("source".into(), Value::String(db.display().to_string())),
-            ("status".into(), Value::String("ok".into())),
-        ]))
     }
 }
 

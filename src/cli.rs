@@ -57,6 +57,10 @@ pub struct Args {
     pub since: Option<String>,
     pub brief: bool,
     pub write: bool,
+    /// `chisel run` / `chisel capture`: fail when any test is skipped or ignored.
+    pub strict_skips: bool,
+    /// `chisel diff-impact --verbose`: include `verification_contract` and `tool_ledger`.
+    pub verbose: bool,
     /// `--worktree PATH`: answer for that git worktree (MCP `worktree_root`).
     pub worktree: Option<PathBuf>,
     /// The linked worktree this process started in, when neither the project nor the storage
@@ -120,6 +124,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut since = None;
     let mut brief = false;
     let mut write = false;
+    let mut strict_skips = false;
+    let mut verbose = false;
     let mut i = 0;
     let mut after_dd = false;
     while i < argv.len() {
@@ -299,6 +305,10 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         } else if a == "--command" {
             i += 1;
             capture_command = Some(argv.get(i).ok_or("missing --command")?.clone());
+        } else if a == "--strict-skips" {
+            strict_skips = true;
+        } else if a == "--verbose" {
+            verbose = true;
         } else if a == "--hook" {
             hook = true;
         } else if a == "--all" {
@@ -458,6 +468,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         since,
         brief,
         write,
+        strict_skips,
+        verbose,
         worktree,
         default_worktree,
         extra,
@@ -564,7 +576,6 @@ pub fn run(args: &Args) -> Result<i32, String> {
         "capture" => return Ok(crate::capture::capture_cmd(args)),
         "hook-install" => return crate::capture::hook_install(args),
         "issues" if args.brief => return Ok(crate::capture::brief(args)),
-        "migrate" => return migrate(args),
         "watch" => return watch(args),
         "warning-ceiling" => return warning_ceiling(args),
         _ => {}
@@ -773,6 +784,9 @@ fn call_args(args: &Args) -> Value {
     }
     if args.exclude_new_file_boost {
         pairs.push(("exclude_new_file_boost".into(), Value::Bool(true)));
+    }
+    if args.verbose {
+        pairs.push(("verbose".into(), Value::Bool(true)));
     }
     if !args.functions.is_empty() {
         pairs.push((
@@ -1029,42 +1043,6 @@ fn warning_ceiling(args: &Args) -> Result<i32, String> {
         );
     }
     Ok(if outcome.passed { 0 } else { 1 })
-}
-
-fn migrate(args: &Args) -> Result<i32, String> {
-    let db = if let Some(path) = args.positionals.first() {
-        PathBuf::from(path)
-    } else {
-        let candidates = [
-            args.project_dir.join("chisel.db"),
-            args.project_dir.join(".chisel").join("chisel.db"),
-            args.storage_dir
-                .clone()
-                .unwrap_or_else(|| args.project_dir.join(".chisel"))
-                .join("chisel.db"),
-        ];
-        match candidates.into_iter().find(|p| p.is_file()) {
-            Some(path) => path,
-            None => {
-                let body = Value::object(vec![
-                    ("status".into(), Value::String("error".into())),
-                    (
-                        "message".into(),
-                        Value::String(
-                            "No chisel.db found. Pass the path: chisel migrate path/to/chisel.db"
-                                .into(),
-                        ),
-                    ),
-                ]);
-                emit(args.json, "migrate", &body)?;
-                return Ok(1);
-            }
-        }
-    };
-    let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
-    let result = engine.migrate_legacy(&db)?;
-    emit(args.json, "migrate", &result)?;
-    Ok(0)
 }
 
 pub fn help() {

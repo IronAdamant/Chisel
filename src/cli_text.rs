@@ -90,15 +90,14 @@ pub fn render(command: &str, result: &Value) -> Result<(), String> {
             );
         }
         "triage" => render_triage(result),
-        "analyze" | "update" | "stats" | "start-job" | "job-status" | "cancel-job" | "migrate" => {
+        "analyze" | "update" | "stats" | "start-job" | "job-status" | "cancel-job" => {
             let header = match command {
                 "analyze" => "Analysis complete:",
                 "update" => "Incremental update complete:",
-                "stats" => "Chisel database stats:",
+                "stats" => "Chisel snapshot stats:",
                 "start-job" => "Background job:",
                 "job-status" => "Job status:",
-                "cancel-job" => "Cancel job:",
-                _ => "Migrate:",
+                _ => "Cancel job:",
             };
             println!("{header}");
             if let Some(pairs) = result.as_object() {
@@ -430,7 +429,7 @@ pub fn title_key(key: &str) -> String {
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("analyze", "analyze [DIR] [--force] [--shard NAME] [--worktree PATH]", "Scan the project and write .chisel/store. With --worktree, rebuild that worktree's overlay instead."),
     ("update", "update [--shard NAME] [--worktree PATH]", "Recompute changed files and new commits (read commands already do this after a commit). A no-op\n  reports code units found as 0."),
-    ("diff-impact", "diff-impact [--since REF | --ref REF] [--worktree PATH] [--depth 1|2|3] [--working-tree] [--auto-update [--auto-update-limit N] | --no-auto-update] [--limit N]", "Which tests to run after editing. Default: uncommitted changes on main; on a branch or a detached\n  worktree, everything since the merge-base with main. --since REF scores every change from the\n  merge-base of REF and HEAD to the working tree, committed or not. --ref REF diffs against REF itself.\n  --worktree PATH answers for that git worktree from this checkout's snapshot.\n  Tests whose own lines changed come first, then tests ranked by how many changed units they reach\n  and how rare each is. `guards` lists AGENTS.md always-run rules and tests that read a changed\n  path, per test file. `run` holds narrow commands; past --limit (50) the rest is in `groups`.\n  Changed files missing from the snapshot are indexed first when the diff has at most 50 code files\n  (`auto_updated` names them); --no-auto-update answers stale_db instead."),
+    ("diff-impact", "diff-impact [--since REF | --ref REF] [--worktree PATH] [--depth 1|2|3] [--working-tree] [--auto-update [--auto-update-limit N] | --no-auto-update] [--limit N] [--verbose]", "Which tests to run after editing. Default: uncommitted changes on main; on a branch or a detached\n  worktree, everything since the merge-base with main. --since REF scores every change from the\n  merge-base of REF and HEAD to the working tree, committed or not. --ref REF diffs against REF itself.\n  --worktree PATH answers for that git worktree from this checkout's snapshot.\n  Tests whose own lines changed come first, then tests ranked by how many changed units they reach\n  and how rare each is. `guards` lists AGENTS.md always-run rules and tests that read a changed\n  path, per test file. `run` holds narrow commands; past --limit (50) the rest is in `groups`.\n  `suppressions` lists newly added test skips, bare allows, lint comments, hook bypasses and\n  secret-scan allows (`allows_with_reason` lists Rust allows with reason separately). --verbose adds\n  `verification_contract` and `tool_ledger`.\n  Changed files missing from the snapshot are indexed first when the diff has at most 50 code files\n  (`auto_updated` names them); --no-auto-update answers stale_db instead."),
     ("impact", "impact FILE... [--functions NAME...] [--depth 1|2|3] [--worktree PATH]", "Tests that reach the named files, optionally limited to those functions."),
     ("suggest-tests", "suggest-tests FILE | --directory DIR [--fallback] [--working-tree] [--auto-update] [--worktree PATH]", "Rank tests for one file, or return a map for every code file under a directory."),
     ("churn", "churn FILE [--unit NAME] [--worktree PATH]", "File-level churn, or one unit row with insertions and last changed."),
@@ -444,8 +443,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("stale-tests", "stale-tests [--worktree PATH]", "Tests whose edges point at code that is gone. Returns a list when edges exist."),
     ("stats", "stats [--not-passed-since REF] [--not-run-on OS] [--limit N] [--worktree PATH]", "Counts, including co_change_query_min as a number and the shadow graph. --not-passed-since REF\n  lists tests with no recorded pass on a commit containing REF; --not-run-on OS (windows, linux,\n  macos) lists tests with no result recorded there."),
     ("record-result", "record-result TEST_ID (--passed|--failed) [--duration MS] [--message TEXT] [--platform OS]", "Store a result. Duration feeds the instability variance. --message keeps a failure's own words\n  (300 characters); --platform defaults to this OS. A failure after passes says first_failure_after."),
-    ("run", "run -- COMMAND...", "Run tests, stream their output, record results, and log issues for failures."),
-    ("capture", "capture [--hook] [--command CMD] < OUTPUT", "Read test output (cargo, pytest, jest, vitest, go, node:test), record results and issues.\n  Prints one line only for new, reopened or fixed issues; always exits 0. --hook reads a\n  Claude Code PostToolUse payload. Needs a snapshot (`chisel analyze`)."),
+    ("run", "run [--strict-skips] -- COMMAND...", "Run tests, stream their output, record results, and log issues for failures. Green suites with\n  skipped tests exit 0 and report skipped names; pass --strict-skips to fail on any skip."),
+    ("capture", "capture [--hook] [--command CMD] [--strict-skips] < OUTPUT", "Read test output (cargo, pytest, jest, vitest, go, node:test), record results and issues.\n  Prints one line only for new, reopened or fixed issues; always exits 0 in text/--hook mode.\n  With --json, exits 1 on test failures, 0 tests executed, or (with --strict-skips) skipped tests."),
     ("issues", "issues [--all] [--since 30m|12h|7d|YYYY-MM-DD] [--limit N] [--brief]", "Captured test failures, newest first. --brief prints at most two lines, for a SessionStart hook."),
     ("issue", "issue ID", "One issue: error, location, suspects, occurrences, excerpt, fix."),
     ("trace", "trace FILE [--unit NAME]", "Issues where the file or function was a suspect, the test, the failure site, or fixed."),
@@ -463,10 +462,8 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("watch", "watch [--once] [--interval SECS]", "Run update when the worktree changes."),
     ("serve", "serve [--host HOST] [--port PORT]", "HTTP JSON API. Not an MCP URL."),
     ("serve-mcp", "serve-mcp", "Stdio MCP. Accepts newline-delimited JSON and Content-Length framing. Inside a linked git worktree\n  (no --project-dir) it answers for that worktree from the main checkout's snapshot. With no\n  CHISEL_PROJECT_DIR or --project-dir the project is the git root of the working directory; outside\n  a repository every call must pass project_dir. analyze and update block until done (waitSeconds\n  for an early job_id); job_status waits until a job ends."),
-    ("migrate", "migrate [chisel.db]", "Copy test results from a legacy SQLite chisel.db into .chisel/store."),
-    ("ready", "ready [--json]", "Can Chisel answer here now? One line: ready, state (ready, stale, empty, missing, building,
-  damaged), a summary of counts and the call that makes it ready. Reads counters only; exits 0."),
-    ("warning-ceiling", "warning-ceiling [--scope NAME] [--count N] [--json]", "Monotonic legacy warning burn-down gate: initializes ceiling if absent, ratchets down on\n  reduction, and exits 1 when observed warnings exceed the prior ceiling (reads stdin if --count omitted)."),
+    ("ready", "ready [--json]", "Can Chisel answer here now? One line: ready, state (ready, empty, missing, building, damaged),\n  counts, behind_commits and analysed_at. Reads counters only; exits 0."),
+    ("warning-ceiling", "warning-ceiling [--scope NAME] [--count N] [--json]", "Monotonic warning burn-down gate: initializes ceiling if absent, ratchets down on reduction,\n  and exits 1 when observed warnings exceed the prior ceiling (reads stdin if --count omitted)."),
     ("help", "help [COMMAND]", "The command list, or one command's flags."),
 ];
 

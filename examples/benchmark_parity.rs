@@ -430,18 +430,10 @@ fn snapshot_counts(storage: &Path) -> String {
     if snap.is_file() {
         let text = String::from_utf8_lossy(&fs::read(&snap).unwrap_or_default()).into_owned();
         return format!(
-            "rust snapshot bytes {}, test_units mentions {}",
+            "snapshot bytes {}, test_units mentions {}",
             text.chars().count(),
             text.matches("\"framework\"").count()
         );
-    }
-    let db = storage.join("chisel.db");
-    if db.is_file() {
-        let count = |t: &str| chisel::sqlite_import::table_row_count(&db, t);
-        return match (count("test_units"), count("test_edges")) {
-            (Ok(units), Ok(edges)) => format!("python test_units {units}, test_edges {edges}"),
-            (Err(e), _) | (_, Err(e)) => format!("python db unreadable: {e}"),
-        };
     }
     "no snapshot".into()
 }

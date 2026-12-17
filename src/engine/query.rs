@@ -683,6 +683,7 @@ impl Engine {
             Ok(v) => v,
             Err(err) => return Ok(err),
         };
+        self.diff_base_ref = Some(diff_ref.clone());
         if let Some(since) = &self.diff_since {
             self.reply_meta
                 .push(("since".into(), Value::String(since.clone())));
@@ -2547,6 +2548,7 @@ impl Engine {
             Ok(v) => v,
             Err(err) => return Ok(err),
         };
+        self.diff_base_ref = Some(diff_ref.clone());
         if let Some(since) = &self.diff_since {
             self.reply_meta
                 .push(("since".into(), Value::String(since.clone())));
@@ -2958,7 +2960,7 @@ impl Engine {
                     let job_status = self.tool_name("job_status");
                     Some(Value::object(vec![
                         ("status".into(), Value::String("building".into())),
-                        ("summary".into(), Value::String(format!("Chisel is analysing this project for the first time (job {id}, {pct}% after {} s); nothing is indexed yet, so there is no answer. Call {job_status} with job_id {id} (it waits until the job ends), then {again} again.", begun.elapsed().as_secs()))),
+                        ("summary".into(), Value::String(format!("Chisel is analysing this project for the first time (job {id}, started: about 30 s; ask again in 30 s; {pct}% after {} s); nothing is indexed yet, so there is no answer. Call {job_status} with job_id {id} once it ends, then {again} again.", begun.elapsed().as_secs()))),
                         ("job_id".into(), Value::String(id)),
                         ("kind".into(), Value::String("analyze".into())),
                         ("progress_pct".into(), Value::Int(pct)),
@@ -2978,12 +2980,15 @@ impl Engine {
         if let Some(reply) = self.first_use(name, args) {
             return Ok(reply);
         }
-        // A worktree's answer comes from an overlay refreshed to that worktree on every call.
-        let age = match self.overlay_target(name, args) {
-            Ok(None) => self.follow_head(name, args),
-            _ => Vec::new(),
+        // Main checkout calls refresh main inline/via job and report `map_refreshed`/`map_age`.
+        // Linked worktree calls also bring main up to date first (so main never falls behind
+        // across worktree-only sessions and overlays stay small), then answer for the worktree.
+        let (age, main_job) = match self.overlay_target(name, args) {
+            Ok(None) => (self.follow_head(name, args), None),
+            Ok(Some(_)) => (Vec::new(), self.refresh_main_for_worktree(name, args)),
+            Err(_) => (Vec::new(), None),
         };
-        let mut reply = self.dispatch_routed(name, args)?;
+        let mut reply = self.dispatch_routed(name, args, main_job)?;
         for (key, field) in age {
             reply = with_field(reply, key, field);
         }
@@ -2993,10 +2998,15 @@ impl Engine {
         Ok(reply)
     }
 
-    fn dispatch_routed(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+    fn dispatch_routed(
+        &mut self,
+        name: &str,
+        args: &Value,
+        main_job: Option<String>,
+    ) -> Result<Value, String> {
         match self.overlay_target(name, args) {
             Err(reply) => return Ok(reply),
-            Ok(Some(worktree)) => return self.dispatch_overlay(name, args, worktree),
+            Ok(Some(worktree)) => return self.dispatch_overlay(name, args, worktree, main_job),
             Ok(None) => {}
         }
         for attempt in 0..3 {
@@ -3103,6 +3113,11 @@ impl Engine {
         self.diff_sections.clear();
         self.diff_untracked.clear();
         self.diff_changed_units.clear();
+        self.diff_base_ref = None;
+        self.diff_verbose = args
+            .get("verbose")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         self.diff_limit = args
             .get("limit")
             .and_then(|v| v.as_i64())

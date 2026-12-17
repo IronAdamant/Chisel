@@ -4,7 +4,10 @@
 mod analyze;
 mod callers;
 mod fresh;
-pub(crate) use fresh::{age_text, read_head};
+pub(crate) use fresh::{
+    age_text, analysed_at_of, behind_fields, file_mtime_iso_utc, now_iso_utc, read_head,
+    refresh_estimate,
+};
 mod issues;
 pub use issues::{classify_failure, CaptureSummary, FailureClass, NextRole};
 mod history_churn;
@@ -376,6 +379,10 @@ pub struct Engine {
     diff_untracked: Vec<String>,
     /// `diff_impact`: changed code unit names per file.
     diff_changed_units: BTreeMap<String, Vec<String>>,
+    /// `diff_impact`: the resolved ref/commit the diff was computed against.
+    diff_base_ref: Option<String>,
+    /// `diff_impact`: include verbose audit fields (`verification_contract`, `tool_ledger`).
+    diff_verbose: bool,
     /// `diff_impact`: the reply's row cap (`limit`); past it rows are summarised in groups.
     diff_limit: usize,
     /// `auto_update`: refresh inline at or under this many changed files (`auto_update_limit`,
@@ -468,6 +475,8 @@ impl Engine {
             diff_sections: BTreeMap::new(),
             diff_untracked: Vec::new(),
             diff_changed_units: BTreeMap::new(),
+            diff_base_ref: None,
+            diff_verbose: false,
             diff_limit: DEFAULT_DIFF_LIMIT as usize,
             auto_update_limit: DEFAULT_AUTO_UPDATE_LIMIT,
             diff_since: None,

@@ -473,7 +473,11 @@ fn config_path(project: &Path) -> PathBuf {
         a
     } else {
         let g = project.join("GEMINI.md");
-        if g.is_file() { g } else { a }
+        if g.is_file() {
+            g
+        } else {
+            a
+        }
     }
 }
 
@@ -692,7 +696,10 @@ mod tests {
             "```agent-tools\nchisel: disable locks\n```\n",
         )
         .unwrap();
-        assert!(surface.refresh(), "mid-session GEMINI.md should be picked up");
+        assert!(
+            surface.refresh(),
+            "mid-session GEMINI.md should be picked up"
+        );
         assert!(surface.filter.hidden_tools().contains(&"acquire_file_lock"));
 
         // AGENTS.md takes precedence when created later.
@@ -701,7 +708,10 @@ mod tests {
             "```agent-tools\nchisel: disable risk\n```\n",
         )
         .unwrap();
-        assert!(surface.refresh(), "AGENTS.md should take precedence over GEMINI.md");
+        assert!(
+            surface.refresh(),
+            "AGENTS.md should take precedence over GEMINI.md"
+        );
         assert!(!surface.filter.hidden_tools().contains(&"acquire_file_lock"));
         assert!(surface.filter.hidden_tools().contains(&"risk_map"));
         let _ = std::fs::remove_dir_all(&dir);

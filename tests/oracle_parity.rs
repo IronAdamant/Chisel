@@ -226,13 +226,19 @@ fn expect(actual: &str, fixture: &str) {
             "{actual}"
         );
         assert!(
-            got.get("verification_contract")
-                .and_then(|v| v.as_object())
-                .is_some(),
+            got.get("verification_contract").is_none(),
+            "default diff_impact omits verification_contract: {actual}"
+        );
+        assert!(
+            got.get("tool_ledger").is_none(),
+            "default diff_impact omits tool_ledger: {actual}"
+        );
+        assert!(
+            got.get("checkout").and_then(|v| v.as_str()).is_some(),
             "{actual}"
         );
         assert!(
-            got.get("tool_ledger").and_then(|v| v.as_array()).is_some(),
+            got.get("base_ref").and_then(|v| v.as_str()).is_some(),
             "{actual}"
         );
         assert!(

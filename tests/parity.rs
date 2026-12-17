@@ -748,58 +748,6 @@ fn pytest_collection_noise_is_not_a_result_and_jest_paths_are_relative() {
     assert_eq!(rows[0].0, "js/math.test.js:multiplies");
 }
 
-#[test]
-fn legacy_sqlite_results_migrate_into_the_store() {
-    let dir = scratch("migrate");
-    fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
-    init_repo(&dir);
-    commit_all(&dir, "init");
-    let store = dir.join("store");
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy/chisel.sqlite");
-    let out = Command::new(bin())
-        .args(["--json", "migrate", "--project-dir"])
-        .arg(&dir)
-        .arg("--storage-dir")
-        .arg(&store)
-        .arg(&fixture)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let doc = chisel::json::parse(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
-    assert_eq!(
-        doc.get("imported").and_then(|v| v.as_i64()),
-        Some(3),
-        "{doc:?}"
-    );
-    let snap = fs::read_to_string(store.join("store")).unwrap();
-    assert!(snap.contains("test_add"), "{snap:?}");
-    assert!(snap.contains("duration_ms"), "{snap:?}");
-    let again = Command::new(bin())
-        .args(["--json", "migrate", "--project-dir"])
-        .arg(&dir)
-        .arg("--storage-dir")
-        .arg(&store)
-        .arg(&fixture)
-        .output()
-        .unwrap();
-    let second = chisel::json::parse(String::from_utf8_lossy(&again.stdout).trim()).unwrap();
-    assert_eq!(
-        second.get("imported").and_then(|v| v.as_i64()),
-        Some(0),
-        "{second:?}"
-    );
-    assert_eq!(
-        second.get("skipped").and_then(|v| v.as_i64()),
-        Some(3),
-        "{second:?}"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn dep_extractor_hook_replaces_register_dep_extractor() {

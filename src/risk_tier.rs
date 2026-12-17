@@ -1,9 +1,9 @@
-//! Deterministic R0/R1/R2 blast-radius risk-tier policy and verification contracts (Contract 5).
+//! Deterministic R0/R1/R2 blast-radius risk-tier policy and verification hints.
 //!
 //! First principles: quantitative churn/coupling scores alone cannot catch a one-line edit to an
-//! auth verifier, a secret-scanner ignore file, or a `.agent/` gate rule. Combining the 6-signal
-//! risk score with deterministic path, AST-symbol, SCC-cycle, and diff-content rules makes risk
-//! classification reproducible and policy-enforced for downstream verification contracts.
+//! auth verifier, a secret-scanner ignore file, or a CI/hook rule. Combining the 6-signal risk
+//! score with deterministic path, public-symbol, import-cycle, and diff-content rules makes risk
+//! classification reproducible and explainable in plain words.
 
 use crate::json::Value;
 
@@ -25,22 +25,16 @@ impl RiskTier {
     }
 
     pub fn critic_blocking_scope(self) -> Value {
-        let (sanitizers, redteam, zero_p2, cycles) = match self {
+        let (sanitizers, redteam, block_medium, rounds) = match self {
             Self::R0 => (false, false, false, 0),
             Self::R1 => (false, false, true, 2),
             Self::R2 => (true, true, true, 2),
         };
         Value::object(vec![
-            (
-                "enforce_full_sanitizer_matrix".into(),
-                Value::Bool(sanitizers),
-            ),
-            (
-                "enforce_adversarial_gate_redteam".into(),
-                Value::Bool(redteam),
-            ),
-            ("enforce_zero_silent_p2".into(), Value::Bool(zero_p2)),
-            ("max_remediation_cycles".into(), Value::Int(cycles)),
+            ("sanitizers_required".into(), Value::Bool(sanitizers)),
+            ("gate_redteam_required".into(), Value::Bool(redteam)),
+            ("block_on_medium_findings".into(), Value::Bool(block_medium)),
+            ("max_fix_rounds".into(), Value::Int(rounds)),
         ])
     }
 }
@@ -55,7 +49,7 @@ pub struct FileRiskInput<'a> {
     pub added_lines: &'a [String],
 }
 
-/// Combined Contract 5 risk assessment and verification contract.
+/// Combined risk assessment and required verification tools/commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RiskAssessment {
     pub risk_tier: RiskTier,
@@ -64,22 +58,10 @@ pub struct RiskAssessment {
 }
 
 impl RiskAssessment {
+    /// Verbose verification contract object (without duplicating top-level `risk_tier`
+    /// or `elevation_reasons`).
     pub fn verification_contract_value(&self) -> Value {
         Value::object(vec![
-            (
-                "risk_tier".into(),
-                Value::String(self.risk_tier.as_str().into()),
-            ),
-            (
-                "elevation_reasons".into(),
-                Value::Array(
-                    self.elevation_reasons
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                ),
-            ),
             (
                 "required_oracles".into(),
                 Value::Array(
@@ -195,7 +177,7 @@ pub fn is_doc_path(path: &str) -> bool {
 }
 
 fn auth_crypto_token(path: &str) -> Option<&'static str> {
-    const AUTH_TOKENS: [&str; 22] = [
+    const AUTH_TOKENS: [&str; 18] = [
         "auth",
         "authn",
         "authz",
@@ -211,10 +193,6 @@ fn auth_crypto_token(path: &str) -> Option<&'static str> {
         "certs",
         "secret",
         "secrets",
-        "token",
-        "tokens",
-        "sigillum",
-        "sign",
         "rbac",
         "acl",
         "permission",
@@ -235,9 +213,7 @@ fn auth_crypto_token(path: &str) -> Option<&'static str> {
 }
 
 fn ffi_concurrency_token(path: &str) -> Option<&'static str> {
-    const TOKENS: [&str; 9] = [
-        "ffi", "unsafe", "lock", "locks", "mutex", "atomic", "sandbox", "wire", "proto",
-    ];
+    const TOKENS: [&str; 5] = ["ffi", "unsafe", "mutex", "atomic", "sandbox"];
     for tok in path_tokens(&norm_path(path)) {
         if let Some(hit) = TOKENS.iter().find(|&&k| k == tok.as_str()) {
             return Some(hit);
@@ -277,7 +253,7 @@ fn push_unique(vec: &mut Vec<String>, reason: String) {
     }
 }
 
-/// Evaluate Contract 5 rules for a single file. Highest tier wins (R2 > R1 > R0).
+/// Evaluate risk-tier rules for a single file. Highest tier wins (R2 > R1 > R0).
 pub fn assess_file(input: &FileRiskInput<'_>) -> (RiskTier, Vec<String>) {
     let mut tier = RiskTier::R0;
     let mut reasons = Vec::new();
@@ -288,40 +264,33 @@ pub fn assess_file(input: &FileRiskInput<'_>) -> (RiskTier, Vec<String>) {
     };
 
     if is_harness_self_edit(&path) {
-        r2(format!("harness/gate self-edit: {path}"));
+        r2(format!("CI/hook/harness configuration changed: {path}"));
     }
     if is_secret_scanner_config(&path) {
-        r2(format!("secret-scanner config modified: {path} (#107)"));
+        r2(format!("secret-scanner config modified: {path}"));
     }
     if let Some(tok) = auth_crypto_token(&path) {
-        r2(format!(
-            "critical path match: {path} (auth/crypto boundary: {tok})"
-        ));
+        r2(format!("auth/crypto path matched '{tok}': {path}"));
     }
     if is_persistence_migration_or_lockfile(&path) {
-        r2(format!("persistence/migration/lockfile boundary: {path}"));
+        r2(format!("migration or dependency lockfile changed: {path}"));
     }
     if let Some(tok) = ffi_concurrency_token(&path) {
-        r2(format!("ffi/unsafe/concurrency path match: {path} ({tok})"));
+        r2(format!("unsafe/concurrency path matched '{tok}': {path}"));
     }
     if let Some(marker) = added_unsafe_ffi_marker(input.added_lines) {
         r2(format!("diff introduces {marker} in {path}"));
     }
     if input.removed_public_with_callers > 0 {
         r2(format!(
-            "public API removed with {} afferent caller(s): {path}",
+            "public API removed with {} external caller(s): {path}",
             input.removed_public_with_callers
         ));
     }
     if input.risk_score >= 0.70 {
         r2(format!(
-            "high quantitative risk_score ({:.2} >= 0.70): {path}",
+            "high risk score ({:.2} >= 0.70): {path}",
             input.risk_score
-        ));
-    }
-    if input.in_import_cycle {
-        r2(format!(
-            "file participates in Tarjan SCC import cycle: {path}"
         ));
     }
 
@@ -330,18 +299,21 @@ pub fn assess_file(input: &FileRiskInput<'_>) -> (RiskTier, Vec<String>) {
             tier = tier.max(RiskTier::R1);
             push_unique(&mut reasons, msg);
         };
+        if input.in_import_cycle {
+            r1(format!("file is part of an import cycle: {path}"));
+        }
         if input.modified_public_with_callers > 0 {
             r1(format!(
-                "public symbol modified with {} afferent caller(s): {path}",
+                "public symbol modified with {} external caller(s): {path}",
                 input.modified_public_with_callers
             ));
         }
         if is_non_critical_manifest(&path) {
-            r1(format!("project manifest/config changed: {path}"));
+            r1(format!("project manifest changed: {path}"));
         }
         if input.risk_score >= 0.35 {
             r1(format!(
-                "elevated quantitative risk_score ({:.2} >= 0.35): {path}",
+                "elevated risk score ({:.2} >= 0.35): {path}",
                 input.risk_score
             ));
         }
@@ -361,10 +333,9 @@ fn finalize_oracles(
         push_unique(&mut oracles, cmd.clone());
     }
     if oracles.is_empty() && non_doc_code_files > 0 {
-        push_unique(&mut oracles, infer_default_oracle(files).into());
-    }
-    if !files.is_empty() && (tier >= RiskTier::R1 || non_doc_code_files > 0) {
-        push_unique(&mut oracles, "diff_suppression_guard".into());
+        if let Some(cmd) = infer_default_oracle(files) {
+            push_unique(&mut oracles, cmd.into());
+        }
     }
     if tier == RiskTier::R2 {
         push_unique(&mut oracles, "probatio_mutate_diff".into());
@@ -372,7 +343,7 @@ fn finalize_oracles(
     oracles
 }
 
-/// Evaluate Contract 5 rules across a diff and synthesize `verification_contract`.
+/// Evaluate risk-tier rules across a diff.
 pub fn assess_diff(
     files: &[FileRiskInput<'_>],
     impacted_test_files: usize,
@@ -413,7 +384,7 @@ pub fn assess_diff(
     }
 }
 
-/// Aggregate per-file Contract 5 tiers across a whole `risk_map` snapshot.
+/// Aggregate per-file risk tiers across a whole `risk_map` snapshot.
 pub fn assess_risk_map(files: &[FileRiskInput<'_>]) -> RiskAssessment {
     let mut tier = RiskTier::R0;
     let mut reasons = Vec::new();
@@ -432,23 +403,23 @@ pub fn assess_risk_map(files: &[FileRiskInput<'_>]) -> RiskAssessment {
     }
 }
 
-fn infer_default_oracle(files: &[FileRiskInput<'_>]) -> &'static str {
+fn infer_default_oracle(files: &[FileRiskInput<'_>]) -> Option<&'static str> {
     for f in files {
         if f.path.ends_with(".rs") {
-            return "cargo test";
+            return Some("cargo test");
         }
         if f.path.ends_with(".py") {
-            return "pytest";
+            return Some("pytest");
         }
         if f.path.ends_with(".go") {
-            return "go test ./...";
+            return Some("go test ./...");
         }
         if matches!(
             f.path.rsplit('.').next(),
             Some("ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs")
         ) {
-            return "npm test";
+            return Some("npm test");
         }
     }
-    "targeted_tests"
+    None
 }

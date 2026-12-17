@@ -117,30 +117,54 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
     if let Some(path) = jest_file {
         let _ = std::fs::remove_file(path);
     }
-    // Fail closed under IDEA-12 C2 when zero tests executed, skipped tests tripped denominator
-    // honesty, or test failures were parsed, even if the runner returned exit 0.
+    // Zero executed tests always fails closed. Skipped/ignored tests on a green run pass by
+    // default (reported in the output) and fail only when `--strict-skips` is passed.
     let zero_violation = parsed.zero_tests && fallback_rows == 0;
-    let skip_violation = parsed.skipped > 0;
+    let skip_violation = args.strict_skips && parsed.skipped > 0;
     let effective_code = if code == 0 && (zero_violation || skip_violation || parsed.failed > 0) {
         1
     } else {
         code
     };
     if args.json {
-        // Pass the runner's actual exit `code` so `tool_ledger_entry` reports the exact
-        // denominator honesty evidence (0 executed or N skipped) instead of a generic exit=1.
-        let report = parsed.capture_report_json(&cmd_str, Some(code), recorded_count);
+        let report =
+            parsed.capture_report_json(&cmd_str, Some(code), recorded_count, args.strict_skips);
         println!(
             "{}",
             json::to_string_pretty(&report).map_err(|e| e.message)?
         );
     } else if zero_violation {
-        println!("[chisel] FAIL: 0 tests executed (denominator honesty violation)");
+        println!("[chisel] FAIL: 0 tests executed");
     } else if skip_violation {
         println!(
-            "[chisel] FAIL: {} skipped test(s) (denominator honesty violation)",
+            "[chisel] FAIL: {} skipped test(s) (--strict-skips)",
             parsed.skipped
         );
+    } else if parsed.skipped > 0 {
+        let preview: Vec<&str> = parsed
+            .skipped_tests
+            .iter()
+            .take(crate::test_output::MAX_SKIPPED_NAMES)
+            .map(String::as_str)
+            .collect();
+        if preview.is_empty() {
+            println!("[chisel] Note: {} skipped test(s)", parsed.skipped);
+        } else {
+            let more = parsed
+                .skipped_tests
+                .len()
+                .saturating_sub(crate::test_output::MAX_SKIPPED_NAMES);
+            let tail = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            println!(
+                "[chisel] Note: {} skipped test(s): {}{tail}",
+                parsed.skipped,
+                preview.join(", ")
+            );
+        }
     }
     Ok(effective_code)
 }

@@ -50,8 +50,11 @@ Status values: `no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `er
 | `src/engine/polyglot_callers.rs` | Polyglot import/package binding and call-site matcher (Python, TS/JS, Go). |
 | `src/engine/issues.rs` | Issue capture, deduplication, 5-way failure taxonomy and `next_role` routing. |
 | `src/engine/selection.rs` | `diff_impact` shaping, guards, run commands, risk-tier & suppression integration. |
-| `src/risk_tier.rs` | Contract 5 deterministic `R0`/`R1`/`R2` blast-radius risk-tier and `verification_contract`. |
-| `src/gate_checks.rs` | Contract 1 5-state `tool_ledger`, diff-scoped suppression guard, and monotonic warning ceilings. |
+| `src/risk_tier.rs` | Deterministic `R0`/`R1`/`R2` blast-radius risk tier and verbose `verification_contract`. |
+| `src/suppress/mod.rs` | Syntax-aware diff suppression guard orchestration (`suppressions` vs `allows_with_reason`). |
+| `src/suppress/lex.rs` | Language syntax classifier and lexical zone scanner (code, comment, string literal). |
+| `src/suppress/lang.rs` | Language-specific suppression detectors (Rust, Python, JS/TS, Go, JVM, C/C++, scripts). |
+| `src/gate_checks.rs` | 5-state `tool_ledger`, monotonic warning ceilings, and public-symbol diff helpers. |
 | `src/extract/mod.rs` | Scanner entry. |
 | `src/extract/python.rs` | Python units. |
 | `src/extract/brace.rs` | Brace languages, including Rust `#[test]`. |
@@ -80,8 +83,9 @@ Status values: `no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `er
 | `tests/extract_parity.rs` | Language fixtures, including Rust `#[test]` unit types. |
 | `tests/durability.rs` | Snapshot publish under a killed writer. |
 | `tests/rust_layout.rs` | Cargo layout fixture and a dogfood run on this repo. |
-| `tests/risk_tier_and_gates.rs` | Wave 2F contract tests: R0/R1/R2 risk-tier, #107 gitleaks, #103 warning ceilings, diff suppressions, and README/catalog doc parity. |
-| `tests/taxonomy_and_callers.rs` | Wave 2F contract tests: 5-way failure taxonomy, denominator honesty across 6 runners, git lock flags, and polyglot cross-file callers. |
+| `tests/risk_tier_and_gates.rs` | Risk-tier, warning-ceiling, suppression, and README/catalog doc parity tests. |
+| `tests/suppression_guard.rs` | Syntax-aware suppression guard, `allows_with_reason`, `diff_impact` checkout/ref, and linked-worktree freshness tests. |
+| `tests/taxonomy_and_callers.rs` | 5-way failure taxonomy, test-count & skipped-test checks across 6 runners, git lock flags, and polyglot cross-file callers. |
 | `tests/fixtures/oracle/` | Frozen JSON for the Python-era oracle. |
 | `tests/fixtures/languages/` | Small samples per language. |
 | `tests/fixtures/rust_crate/` | `src/lib.rs`, `src/a.rs`, `tests/a.rs`, and a `Cargo.toml`. |

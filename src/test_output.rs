@@ -36,31 +36,37 @@ pub struct Parsed {
     pub complete: bool,
     /// Runners recognised in the output.
     pub runners: Vec<&'static str>,
-    /// Denominator honesty counts (IDEA-12 C2): executed = passed + failed.
+    /// Test execution counts: executed = passed + failed.
     pub executed: u64,
     pub passed: u64,
     pub failed: u64,
     pub skipped: u64,
-    /// True when executed == 0 (fail closed under IDEA-12 C2).
+    /// Names of skipped/ignored tests in output order (when printed by the runner).
+    pub skipped_tests: Vec<String>,
+    /// True when executed == 0.
     pub zero_tests: bool,
 }
 
+/// Maximum skipped test names returned inline (`skipped_more` reports the remainder).
+pub const MAX_SKIPPED_NAMES: usize = 10;
+
 impl Parsed {
-    /// True when at least one test executed and zero tests were skipped/ignored.
-    pub fn denominator_honest(&self) -> bool {
-        self.executed > 0 && self.skipped == 0
+    /// True when at least one test executed, none failed, and (under `strict_skips`) none skipped.
+    pub fn passed_with_policy(&self, strict_skips: bool) -> bool {
+        self.executed > 0 && self.failed == 0 && (!strict_skips || self.skipped == 0)
     }
 
-    /// True when a test run failed denominator honesty by executing zero tests.
+    /// True when a test run executed zero tests.
     pub fn zero_test_violation(&self) -> bool {
         self.executed == 0
     }
 
-    /// Build a Contract 1 5-state `tool_ledger` entry summarizing this test run.
+    /// Build a 5-state `tool_ledger` entry summarizing this test run.
     pub fn tool_ledger_entry(
         &self,
         command: &str,
         exit_code: Option<i32>,
+        strict_skips: bool,
     ) -> crate::gate_checks::ToolLedgerEntry {
         let tool = if !command.trim().is_empty() {
             command.trim().to_string()
@@ -87,15 +93,15 @@ impl Parsed {
             return crate::gate_checks::ToolLedgerEntry::new(
                 tool,
                 crate::gate_checks::ToolStatus::Fail,
-                format!("denominator honesty violation: 0 tests executed ({counts})"),
+                format!("0 tests executed ({counts})"),
             );
         }
-        if self.skipped > 0 {
+        if strict_skips && self.skipped > 0 {
             return crate::gate_checks::ToolLedgerEntry::new(
                 tool,
                 crate::gate_checks::ToolStatus::Fail,
                 format!(
-                    "denominator honesty violation: {} skipped test(s) ({counts})",
+                    "{} skipped test(s) under --strict-skips ({counts})",
                     self.skipped
                 ),
             );
@@ -109,8 +115,9 @@ impl Parsed {
         command: &str,
         exit_code: Option<i32>,
         recorded: Option<usize>,
+        strict_skips: bool,
     ) -> json::Value {
-        let entry = self.tool_ledger_entry(command, exit_code);
+        let entry = self.tool_ledger_entry(command, exit_code, strict_skips);
         let mut pairs = vec![
             (
                 "status".into(),
@@ -128,39 +135,48 @@ impl Parsed {
             ("failed".into(), json::Value::Int(self.failed as i64)),
             ("skipped".into(), json::Value::Int(self.skipped as i64)),
             ("zero_tests".into(), json::Value::Bool(self.zero_tests)),
-            (
-                "denominator_honest".into(),
-                json::Value::Bool(self.denominator_honest()),
-            ),
-            (
-                "runners".into(),
-                json::Value::Array(
-                    self.runners
-                        .iter()
-                        .map(|r| json::Value::String((*r).into()))
-                        .collect(),
-                ),
-            ),
-            (
-                "tool_ledger".into(),
-                crate::gate_checks::ledger_to_value(&[entry]),
-            ),
         ];
+        if !self.skipped_tests.is_empty() {
+            let names: Vec<json::Value> = self
+                .skipped_tests
+                .iter()
+                .take(MAX_SKIPPED_NAMES)
+                .cloned()
+                .map(json::Value::String)
+                .collect();
+            pairs.push(("skipped_tests".into(), json::Value::Array(names)));
+            if self.skipped_tests.len() > MAX_SKIPPED_NAMES {
+                pairs.push((
+                    "skipped_more".into(),
+                    json::Value::Int((self.skipped_tests.len() - MAX_SKIPPED_NAMES) as i64),
+                ));
+            }
+        }
+        pairs.push((
+            "runners".into(),
+            json::Value::Array(
+                self.runners
+                    .iter()
+                    .map(|r| json::Value::String((*r).into()))
+                    .collect(),
+            ),
+        ));
+        pairs.push((
+            "tool_ledger".into(),
+            crate::gate_checks::ledger_to_value(&[entry]),
+        ));
         if let Some(n) = recorded {
             pairs.push(("recorded".into(), json::Value::Int(n as i64)));
         }
         if self.zero_tests {
             pairs.push((
                 "message".into(),
-                json::Value::String("0 tests executed (denominator honesty violation)".into()),
+                json::Value::String("0 tests executed".into()),
             ));
-        } else if self.skipped > 0 {
+        } else if strict_skips && self.skipped > 0 {
             pairs.push((
                 "message".into(),
-                json::Value::String(format!(
-                    "{} skipped test(s) (denominator honesty violation)",
-                    self.skipped
-                )),
+                json::Value::String(format!("{} skipped test(s) (--strict-skips)", self.skipped)),
             ));
         }
         json::Value::object(pairs)
@@ -509,6 +525,10 @@ fn cargo(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
             "FAILED" => false,
             s if s.starts_with("ignored") => {
                 line_ignored += 1;
+                let sname = name.trim_end_matches(" - should panic").trim();
+                if !sname.is_empty() {
+                    out.skipped_tests.push(sname.to_string());
+                }
                 continue;
             }
             _ => continue,
@@ -660,6 +680,12 @@ fn pytest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
         }
         if t.contains(" SKIPPED") && t.contains(".py::") {
             mark_s += 1;
+            if let Some((id, _)) = t.split_once(" SKIPPED") {
+                let id = id.trim();
+                if !id.is_empty() {
+                    out.skipped_tests.push(id.to_string());
+                }
+            }
             continue;
         }
         for (prefix, passed) in [("FAILED ", false), ("ERROR ", false)] {
@@ -807,8 +833,12 @@ fn jest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
                 + count_before(t, "todo").unwrap_or(0);
         } else if t.contains("No tests found") {
             out.complete = true;
-        } else if t.starts_with("○ skipped ") {
+        } else if let Some(rest) = t.strip_prefix("○ skipped ") {
             out.skipped += 1;
+            let name = strip_duration(rest);
+            if !name.is_empty() {
+                out.skipped_tests.push(name);
+            }
         } else if let Some(rest) = t.strip_prefix("✓ ").or_else(|| t.strip_prefix("√ ")) {
             out.outcomes.push(Outcome {
                 file: file.clone(),
@@ -939,6 +969,15 @@ fn jest_json(text: &str, project: Option<&Path>, out: &mut Parsed) {
             let status = a.get("status").and_then(|v| v.as_str()).unwrap_or("");
             if matches!(status, "pending" | "skipped" | "todo") {
                 item_skipped += 1;
+                let title = a
+                    .get("fullName")
+                    .or_else(|| a.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !title.is_empty() {
+                    out.skipped_tests.push(title.to_string());
+                }
                 continue;
             }
             if !matches!(status, "passed" | "failed") {
@@ -1033,8 +1072,12 @@ fn go(lines: &[&str], out: &mut Parsed) {
         let t = line.trim();
         if t.starts_with("=== RUN ") {
             run_buf.clear();
-        } else if t.starts_with("--- SKIP: ") {
+        } else if let Some(rest) = t.strip_prefix("--- SKIP: ") {
             out.skipped += 1;
+            let name = rest.split_whitespace().next().unwrap_or("").trim();
+            if !name.is_empty() {
+                out.skipped_tests.push(name.to_string());
+            }
             run_buf.clear();
         } else if t.contains("[no test files]")
             || t.contains("[no tests to run]")
@@ -1174,8 +1217,11 @@ fn go_json(text: &str, out: &mut Parsed) {
                     id: None,
                 });
             }
-            ("skip", Some(_)) => {
+            ("skip", Some(test_name)) => {
                 out.skipped += 1;
+                if !test_name.is_empty() {
+                    out.skipped_tests.push(test_name.to_string());
+                }
             }
             ("pass", None) => {
                 out.passed_packages.push(pkg);
@@ -1227,6 +1273,15 @@ fn node(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
             let directive = rest.split(" # ").nth(1).unwrap_or("").to_ascii_uppercase();
             if directive.starts_with("SKIP") || directive.starts_with("TODO") {
                 line_skipped += 1;
+                let head = rest.split(" # ").next().unwrap_or(rest).trim();
+                let name = head
+                    .split_once(" - ")
+                    .map(|(_, n)| n)
+                    .unwrap_or(head)
+                    .trim();
+                if !name.is_empty() {
+                    out.skipped_tests.push(name.to_string());
+                }
                 i += 1;
                 continue;
             }
@@ -1369,7 +1424,10 @@ mod tests {
         );
         assert_eq!(location("src\\lib.rs:10:22", None), "src/lib.rs:10");
         assert_eq!(
-            relative("file:///Users/dev/proj/test/a.mjs", Some(Path::new("/Users/dev/proj"))),
+            relative(
+                "file:///Users/dev/proj/test/a.mjs",
+                Some(Path::new("/Users/dev/proj"))
+            ),
             "test/a.mjs"
         );
         assert_eq!(

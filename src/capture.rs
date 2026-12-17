@@ -39,9 +39,7 @@ fn agy_truncated_file(content: &str) -> Option<PathBuf> {
     const MARKER: &str = "in a file at file://";
     let start = content.find(MARKER)? + "in a file at ".len();
     let tail = &content[start..];
-    let end = tail
-        .find(|c: char| c.is_whitespace())
-        .unwrap_or(tail.len());
+    let end = tail.find(|c: char| c.is_whitespace()).unwrap_or(tail.len());
     let uri = tail[..end].trim_end_matches('.');
     file_uri_to_path(uri)
 }
@@ -64,11 +62,11 @@ fn agy_step_output(transcript: &Path, step_idx: i64) -> Option<String> {
     // AGY writes the complete, untruncated command output to `.system_generated/steps/<idx>/output.txt`
     // next to `.system_generated/logs/transcript.jsonl`. Prefer it when present so large test runs
     // whose transcript entries have their middle truncated are still parsed in full.
-    if let Some(step_file) = transcript
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.join("steps").join(step_idx.to_string()).join("output.txt"))
-    {
+    if let Some(step_file) = transcript.parent().and_then(|p| p.parent()).map(|p| {
+        p.join("steps")
+            .join(step_idx.to_string())
+            .join("output.txt")
+    }) {
         if let Ok(text) = std::fs::read_to_string(&step_file) {
             return Some(strip_command_output_header(text));
         }
@@ -272,11 +270,12 @@ pub fn capture_cmd(args: &Args) -> i32 {
                 }
             }
         }
-        let report = parsed.capture_report_json(&command, None, recorded);
+        let report = parsed.capture_report_json(&command, None, recorded, args.strict_skips);
         println!("{}", json::to_string_pretty(&report).unwrap_or_default());
-        // Exit code must match Contract 1 `tool_ledger[*].status`: any failure or denominator
-        // honesty violation (`executed == 0` or `skipped > 0`) fails closed with exit 1.
-        return if parsed.zero_tests || parsed.failed > 0 || parsed.skipped > 0 {
+        return if parsed.zero_tests
+            || parsed.failed > 0
+            || (args.strict_skips && parsed.skipped > 0)
+        {
             1
         } else {
             0

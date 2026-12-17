@@ -110,20 +110,41 @@ pub fn report(args: &Args) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let analysed_at = counts
+        .get("analyzed_at")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| crate::engine::file_mtime_iso_utc(&dir.join(store::STORE_NAME)));
+    let head_now = crate::engine::read_head(&args.project_dir);
+    let behind = match (&head_now, analysed_head.as_str()) {
+        (Some(now), ah) if !ah.is_empty() && now == ah => Some(0u64),
+        (Some(now), ah) if !ah.is_empty() => {
+            crate::git::GitAnalyzer::new(args.project_dir.to_string_lossy()).count_between(ah, now)
+        }
+        _ => None,
+    };
+    let with_freshness = |mut v: Value| {
+        if let Some(n) = behind {
+            v.insert("behind_commits", Value::Int(n as i64));
+        }
+        if let Some(ts) = &analysed_at {
+            v.insert("analysed_at", Value::String(ts.clone()));
+        }
+        v
+    };
     if let Some((id, _)) = job {
-        return answer(
+        return with_freshness(answer(
             true,
             "ready",
             format!("{facts}; update job {id} is bringing it up to HEAD, answers until then say how far behind they are"),
             Value::Null,
-        );
+        ));
     }
-    match crate::engine::read_head(&args.project_dir) {
+    match head_now {
         Some(now) if !analysed_head.is_empty() && now != analysed_head => {
             // Behind HEAD, and that is no fault: the next read call refreshes it first.
-            let behind = crate::git::GitAnalyzer::new(args.project_dir.to_string_lossy())
-                .count_between(&analysed_head, &now);
-            answer(
+            with_freshness(answer(
                 true,
                 "ready",
                 format!(
@@ -131,9 +152,9 @@ pub fn report(args: &Args) -> Value {
                     crate::engine::age_text(&analysed_head, &now, behind)
                 ),
                 Value::Null,
-            )
+            ))
         }
-        _ => answer(true, "ready", facts, Value::Null),
+        _ => with_freshness(answer(true, "ready", facts, Value::Null)),
     }
 }
 

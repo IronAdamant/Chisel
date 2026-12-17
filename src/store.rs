@@ -399,6 +399,7 @@ pub fn counts_of(doc: &Value) -> Value {
         ("test_results".into(), len("test_results")),
         ("analyzer_version".into(), meta("analyzer_version")),
         ("analyzed_head".into(), meta("analyzed_head")),
+        ("analyzed_at".into(), meta("analyzed_at")),
         ("jobs_running".into(), Value::Array(running)),
     ])
 }

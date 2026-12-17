@@ -5,6 +5,24 @@ All notable changes to Chisel are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Syntax-aware diff suppression guard (`src/suppress/`):** Replaces raw substring matching with a syntax-aware scanner across Rust, Python, JS/TS, Go, JVM, C/C++, and scripts. Reports only what the diff adds (ignoring edits on lines that already carried the marker, re-indented blocks, and moved test attributes; ignoring strings, comments, and prose). Iterator `.skip(`, `skip_while`, and `step_by` never appear. `suppressions` entries use `{file, line, kind, text}` (`kind` in `test_skip`, `lint_allow`, `lint_comment`, `hook_bypass`, `secret_scan_allow`); Rust `#[allow(...)]` / `#[expect(...)]` with `reason = "..."` are listed separately in `allows_with_reason` (capped at 20 with `allows_with_reason_total` when larger).
+- **Checkout and staleness metadata:** `diff_impact` always reports `checkout`, `base_ref`, and `head`. Answers served from a map behind HEAD (and `chisel ready --json`) now emit structured `behind_commits` and `analysed_at` (ISO-8601 UTC) alongside `map_age` and `auto_update_job_id`.
+- **Skipped-test reporting and `--strict-skips` (`src/test_output.rs`, `src/run_cmd.rs`, `src/capture.rs`):** Collects skipped/ignored test names across all 6 runners into `skipped_tests` (up to 10 names, plus `skipped_more` when more were skipped). Green runs with skipped tests now exit 0 by default; pass `--strict-skips` to fail on any skip.
+- **`diff_impact` `verbose` flag (`--verbose` / `verbose: true`):** Moves `verification_contract` and `tool_ledger` out of the default `diff_impact` reply to keep default answers compact and deduplicated; passing `verbose: true` restores them. Recorded MCP golden `tests/fixtures/mcp/default.jsonl` updated for the new `verbose` parameter and updated `diff_impact` description.
+
+### Fixed
+
+- **The map follows HEAD across linked-worktree sessions (`src/engine/fresh.rs`, `src/engine/overlay.rs`, `src/engine/query.rs`):** Read calls naming `worktree_root` now also bring main's snapshot up to date (inline when cheap, else as a background `update` job) instead of leaving main behind and forcing every worktree overlay to re-index the full backlog. Also eliminated O(N^2) edge/churn/unit scans in `analyze_subset` for faster large-distance refreshes, and shortened default MCP refresh wait to 8 s so large catch-ups fall back promptly to a background job instead of stalling the call.
+- **Truthful `risk_tier` and real `required_oracles` (`src/risk_tier.rs`):** Removed false-positive R2 path tokens (`token`, `tokens`, `lock`, `locks`, `sign`, `sigillum`, `wire`, `proto`), downgraded import-cycle membership from R2 to R1, removed non-tool `diff_suppression_guard` from `required_oracles`, eliminated duplicated `risk_tier`/`elevation_reasons` inside `verification_contract`, and replaced private jargon (`enforce_zero_silent_p2`, `#107`, `denominator honesty`) with plain names (`sanitizers_required`, `gate_redteam_required`, `block_on_medium_findings`, `max_fix_rounds`).
+
+### Removed
+
+- **Legacy SQLite importer (`src/sqlite_import.rs`, `chisel migrate`, `tests/fixtures/legacy/chisel.sqlite`):** Removed the one-shot importer for pre-Rust SQLite `chisel.db` stores. Test results already in `.chisel/store` are unaffected; migrating from an old pre-Rust `chisel.db` is no longer supported.
+
 ## [0.28.0]: 2026-12-14
 
 Section 2 evolution (clean-room std-only Rust, zero third-party crates):

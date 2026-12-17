@@ -279,7 +279,7 @@ fn helper_fake_skipped_runner() {
 }
 
 #[test]
-fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
+fn skipped_tests_pass_by_default_and_fail_under_strict_skips() {
     let dir = scratch("skip-exit");
     write_files(
         &dir,
@@ -291,7 +291,7 @@ fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
     init_git(&dir);
     assert_eq!(chisel_run(&dir, &["analyze", "--json"], "").0, 0);
 
-    // 1. `capture --json` fails closed (exit 1) when skipped tests trip denominator honesty.
+    // 1. `capture --json` passes (exit 0) on a green run with skips and reports skipped_tests.
     let cargo_skip =
         "running 2 tests\ntest a ... ok\ntest b ... ignored\ntest result: ok. 1 passed; 0 failed; 1 ignored\n";
     let (code_c, out_c, _) = chisel_run(
@@ -300,23 +300,48 @@ fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
         cargo_skip,
     );
     assert_eq!(
-        code_c, 1,
-        "capture --json must exit 1 on skipped tests: {out_c}"
+        code_c, 0,
+        "capture --json must exit 0 on green suite with skips by default: {out_c}"
     );
     let jc = json::parse(&out_c).unwrap();
-    assert_eq!(s(&jc, "status"), "error", "{out_c}");
+    assert_eq!(s(&jc, "status"), "ok", "{out_c}");
     assert_eq!(jc.get("skipped").and_then(|v| v.as_i64()), Some(1));
     assert_eq!(
-        jc.get("denominator_honest").and_then(|v| v.as_bool()),
-        Some(false)
+        jc.get("skipped_tests").and_then(|v| v.as_array()),
+        Some(&[Value::String("b".into())][..]),
+        "{out_c}"
     );
+    assert!(jc.get("skipped_more").is_none(), "{out_c}");
     let ledger_c = &jc.get("tool_ledger").unwrap().as_array().unwrap()[0];
-    assert_eq!(s(ledger_c, "status"), "FAIL", "{out_c}");
-    assert!(s(ledger_c, "evidence").contains("skipped"), "{out_c}");
+    assert_eq!(s(ledger_c, "status"), "PASS", "{out_c}");
+
+    // With --strict-skips, the same output exits 1 and marks FAIL.
+    let (code_strict, out_strict, _) = chisel_run(
+        &dir,
+        &[
+            "capture",
+            "--json",
+            "--strict-skips",
+            "--command",
+            "cargo test",
+        ],
+        cargo_skip,
+    );
+    assert_eq!(code_strict, 1, "{out_strict}");
+    let jst = json::parse(&out_strict).unwrap();
+    assert_eq!(s(&jst, "status"), "error", "{out_strict}");
+    assert_eq!(
+        s(
+            &jst.get("tool_ledger").unwrap().as_array().unwrap()[0],
+            "status"
+        ),
+        "FAIL",
+        "{out_strict}"
+    );
 
     let (code_py, out_py, _) = chisel_run(
         &dir,
-        &["capture", "--json", "--command", "pytest"],
+        &["capture", "--json", "--strict-skips", "--command", "pytest"],
         "=== 2 passed, 1 skipped in 0.05s ===\n",
     );
     assert_eq!(code_py, 1, "{out_py}");
@@ -328,6 +353,30 @@ fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
         ),
         "FAIL"
     );
+
+    // More than 10 skipped tests caps `skipped_tests` at 10 and sets `skipped_more`.
+    let mut many = String::from("running 13 tests\ntest ok_one ... ok\n");
+    for idx in 1..=12 {
+        many.push_str(&format!("test skip_{idx:02} ... ignored\n"));
+    }
+    many.push_str("test result: ok. 1 passed; 0 failed; 12 ignored\n");
+    let (code_many, out_many, _) = chisel_run(
+        &dir,
+        &["capture", "--json", "--command", "cargo test"],
+        &many,
+    );
+    assert_eq!(code_many, 0, "{out_many}");
+    let jmany = json::parse(&out_many).unwrap();
+    assert_eq!(jmany.get("skipped").and_then(|v| v.as_i64()), Some(12));
+    assert_eq!(
+        jmany
+            .get("skipped_tests")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(10),
+        "{out_many}"
+    );
+    assert_eq!(jmany.get("skipped_more").and_then(|v| v.as_i64()), Some(2));
 
     // Plain-text (non-`--json`) capture remains non-disruptive (exit 0).
     let (code_txt, _, _) = chisel_run(&dir, &["capture", "--command", "cargo test"], cargo_skip);
@@ -352,14 +401,17 @@ fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
         "PASS"
     );
 
-    // 2. `chisel run --json` & `chisel run` fail closed (exit 1) when the runner exits 0 with skipped tests.
+    // 2. `chisel run`: passes by default on skipped tests and reports names; `--strict-skips` exits 1.
     let me = std::env::current_exe().unwrap();
     let me = me.to_string_lossy().into_owned();
-    let run_helper = |mode: &str, json_flag: bool| -> (i32, String) {
+    let run_helper = |mode: &str, json_flag: bool, strict: bool| -> (i32, String) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_chisel"));
         cmd.arg("--project-dir").arg(&dir).arg("run");
         if json_flag {
             cmd.arg("--json");
+        }
+        if strict {
+            cmd.arg("--strict-skips");
         }
         cmd.args([
             "--",
@@ -380,10 +432,10 @@ fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
         )
     };
 
-    let (run_skip_code, run_skip_out) = run_helper("skip", true);
+    let (run_skip_code, run_skip_out) = run_helper("skip", true, false);
     assert_eq!(
-        run_skip_code, 1,
-        "chisel run --json must exit 1 when skipped > 0: {run_skip_out}"
+        run_skip_code, 0,
+        "chisel run --json must exit 0 on green suite with skips by default: {run_skip_out}"
     );
     let json_start = run_skip_out
         .find("\n{")
@@ -391,23 +443,41 @@ fn skipped_tests_fail_closed_with_nonzero_exit_in_capture_and_run() {
         .or_else(|| run_skip_out.find('{'))
         .unwrap_or_else(|| panic!("missing JSON report in: {run_skip_out}"));
     let jrun = json::parse(&run_skip_out[json_start..]).unwrap();
-    assert_eq!(s(&jrun, "status"), "error", "{run_skip_out}");
+    assert_eq!(s(&jrun, "status"), "ok", "{run_skip_out}");
     assert_eq!(jrun.get("skipped").and_then(|v| v.as_i64()), Some(1));
-    let ledger_r = &jrun.get("tool_ledger").unwrap().as_array().unwrap()[0];
-    assert_eq!(s(ledger_r, "status"), "FAIL", "{run_skip_out}");
-    assert!(
-        s(ledger_r, "evidence").contains("denominator honesty violation: 1 skipped test(s)"),
+    assert_eq!(
+        jrun.get("skipped_tests").and_then(|v| v.as_array()),
+        Some(&[Value::String("beta".into())][..]),
         "{run_skip_out}"
     );
 
-    let (run_skip_txt_code, run_skip_txt_out) = run_helper("skip", false);
-    assert_eq!(run_skip_txt_code, 1, "{run_skip_txt_out}");
+    let (run_strict_code, run_strict_out) = run_helper("skip", true, true);
+    assert_eq!(run_strict_code, 1, "{run_strict_out}");
+    let json_start = run_strict_out
+        .find("\n{")
+        .map(|i| i + 1)
+        .or_else(|| run_strict_out.find('{'))
+        .unwrap_or_else(|| panic!("missing JSON report in: {run_strict_out}"));
+    let jstrict = json::parse(&run_strict_out[json_start..]).unwrap();
+    assert_eq!(s(&jstrict, "status"), "error", "{run_strict_out}");
+    let ledger_r = &jstrict.get("tool_ledger").unwrap().as_array().unwrap()[0];
+    assert_eq!(s(ledger_r, "status"), "FAIL", "{run_strict_out}");
+
+    let (run_skip_txt_code, run_skip_txt_out) = run_helper("skip", false, false);
+    assert_eq!(run_skip_txt_code, 0, "{run_skip_txt_out}");
     assert!(
-        run_skip_txt_out.contains("1 skipped test(s) (denominator honesty violation)"),
+        run_skip_txt_out.contains("1 skipped test(s): beta"),
         "{run_skip_txt_out}"
     );
 
-    let (run_pass_code, run_pass_out) = run_helper("pass", true);
+    let (run_strict_txt_code, run_strict_txt_out) = run_helper("skip", false, true);
+    assert_eq!(run_strict_txt_code, 1, "{run_strict_txt_out}");
+    assert!(
+        run_strict_txt_out.contains("1 skipped test(s) (--strict-skips)"),
+        "{run_strict_txt_out}"
+    );
+
+    let (run_pass_code, run_pass_out) = run_helper("pass", true, false);
     assert_eq!(run_pass_code, 0, "{run_pass_out}");
     let json_start = run_pass_out
         .find("\n{")
@@ -516,11 +586,21 @@ fn denominator_honesty_across_six_runners_and_capture_json() {
             (exp_exec, exp_pass, exp_skip, exp_zero),
             "{label}: {p:?}"
         );
-        let entry = p.tool_ledger_entry(label, Some(0));
+        let strict_entry = p.tool_ledger_entry(label, Some(0), true);
         assert_eq!(
-            entry.status,
+            strict_entry.status,
             ToolStatus::Fail,
-            "{label} must fail closed: {entry:?}"
+            "{label} must fail under strict_skips: {strict_entry:?}"
+        );
+        let default_entry = p.tool_ledger_entry(label, Some(0), false);
+        let want_default = if exp_zero {
+            ToolStatus::Fail
+        } else {
+            ToolStatus::Pass
+        };
+        assert_eq!(
+            default_entry.status, want_default,
+            "{label} default policy: {default_entry:?}"
         );
     }
 
@@ -528,9 +608,9 @@ fn denominator_honesty_across_six_runners_and_capture_json() {
         "running 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored\n",
         None,
     );
-    assert!(clean.denominator_honest());
+    assert!(clean.passed_with_policy(true));
     assert_eq!(
-        clean.tool_ledger_entry("cargo test", Some(0)).status,
+        clean.tool_ledger_entry("cargo test", Some(0), false).status,
         ToolStatus::Pass
     );
 

@@ -82,29 +82,29 @@ Without `CHISEL_PROJECT_DIR`, Chisel uses the git root of the working directory;
 
 ```bash
 chisel analyze .                                       # build snapshot once (read calls keep it at HEAD)
-chisel diff-impact --json                              # ranked tests, risk_tier, suppressions[], tool_ledger
+chisel diff-impact --json                              # ranked tests, risk_tier, suppressions[]
 chisel diff-impact --since main                        # all changes since merge-base with main
 chisel diff-impact --worktree /path/to/wt              # answer for a linked worktree from main's snapshot
 chisel suggest-tests src/engine/analyze.rs             # ranked tests for one file
 chisel triage                                          # risky files, R0/R1/R2 risk_tier, gaps, stale tests
-chisel run -- pytest tests/                            # run tests, enforce denominator honesty, capture issues
-chisel warning-ceiling --scope lint --count 4 --json   # monotonic legacy warning burn-down ratchet
+chisel run -- pytest tests/                            # run tests, check counts, capture issues
+chisel warning-ceiling --scope lint --count 4 --json   # monotonic warning burn-down ratchet
 chisel hook-install --host agy --write                 # install AGY capture/brief hooks (or omit --host for Claude)
 chisel ready --json                                    # one-line readiness check
 ```
 
 With `--json`, branch on `status`: `error` and `git_error` exit 1, usage errors exit 2, everything else exits 0.
 
-### What's new in v0.28.0 (Section 2 Evolution)
+### Key verification & intelligence features
 
-- **Contract 5 deterministic `R0`/`R1`/`R2` blast-radius risk tiers (`src/risk_tier.rs`):** Emitted on `diff_impact`, `risk_map`, and `triage` with `risk_tier`, `elevation_reasons`, and `verification_contract` (`required_oracles` + `critic_blocking_scope`: `enforce_full_sanitizer_matrix`, `enforce_adversarial_gate_redteam`, `enforce_zero_silent_p2`, `max_remediation_cycles`), combining 6-signal quantitative risk scores with deterministic path/secret-config (`.gitleaks.toml`, `.gitleaksignore`, auth/gate paths), import-cycle, public-API-with-callers, and diff-content elevation rules.
-- **Contract 1 5-state `tool_ledger` (`src/gate_checks.rs`):** Uniform `{tool, status, evidence}` entries (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`) emitted across `diff_impact`, `chisel run`, and `warning-ceiling`.
-- **IDEA-12 Control 1 diff-scoped suppression guard (`src/gate_checks.rs`):** Scans added diff lines for bypass directives (`#[allow(`, `#[ignore]`, `# noqa`, `type: ignore`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `//nolint`, `NOLINT`, `.skip(`, `@pytest.mark.skip`, `t.Skip`, `--no-verify`, `gitleaks:allow`), reporting `suppressions[]` and a `diff_suppression_guard` ledger status (`FAIL` on hits).
-- **PA-02 `#103` monotonic warning ceiling ratchet (`chisel warning-ceiling`):** Records baseline warning counts per scope, ratchets down automatically on reduction, and exits 1 if observed warnings exceed the ceiling.
-- **Contract 4 5-way failure taxonomy & deterministic `next_role` routing (`src/engine/issues.rs`):** Classifies failures into `deterministic_regression`, `intermittent_flake`, `mutation_survivor`, `slo_regression`, or `harness_or_fixture_defect` with deterministic `next_role` (`builder`, `runner`, `debugger`, `coordinator`, `human`), emitted on `issues` (both `all=false` and `all=true`) and `issue`.
-- **IDEA-12 Control 2 denominator honesty (`src/test_output.rs`, `src/run_cmd.rs`):** Parses `executed`, `passed`, `failed`, and `skipped` across 6 runners (cargo test, pytest, Jest, Vitest, go test, node:test) and fails closed on `executed == 0` or skipped tests.
+- **Deterministic `R0`/`R1`/`R2` blast-radius risk tiers (`src/risk_tier.rs`):** Emitted on `diff_impact`, `risk_map`, and `triage` with `risk_tier` and `elevation_reasons` (combining 6-signal risk scores with sensitive-path, secret-scanner config, public-API-with-callers, import-cycle, and diff-content rules). Pass `verbose: true` (`--verbose`) to `diff_impact` to include `verification_contract` (`required_oracles` naming only real tools/commands, plus plain-named `critic_blocking_scope`) and `tool_ledger`.
+- **Syntax-aware diff suppression guard (`src/suppress/`):** Scans only what the diff adds across Rust, Python, JS/TS, Go, JVM, C/C++, and scripts; ignores markers inside strings, comments, prose, and iterator `.skip(`/`skip_while`/`step_by` calls. Reports `suppressions: [{file, line, kind, text}]` (test skips, bare `#[allow]`/`#[expect]`, lint comments, hook bypasses, secret-scan allows) and lists Rust allows with `reason = "..."` separately in `allows_with_reason`.
+- **5-state `tool_ledger` (`src/gate_checks.rs`):** Uniform `{tool, status, evidence}` entries (`PASS`, `FAIL`, `NOT_INSTALLED`, `UNSUPPORTED_ENV`, `NOT_RUN`) emitted across `chisel run`, `warning-ceiling`, and `diff_impact --verbose`.
+- **Monotonic warning ceiling ratchet (`chisel warning-ceiling`):** Records baseline warning counts per scope, ratchets down automatically on reduction, and exits 1 if observed warnings exceed the ceiling.
+- **5-way failure taxonomy & `next_role` routing (`src/engine/issues.rs`):** Classifies failures into `deterministic_regression`, `intermittent_flake`, `mutation_survivor`, `slo_regression`, or `harness_or_fixture_defect` with deterministic `next_role` (`builder`, `runner`, `debugger`, `coordinator`, `human`), emitted on `issues` (both `all=false` and `all=true`) and `issue`.
+- **Test count checking & skipped tests (`src/test_output.rs`, `src/run_cmd.rs`):** Parses `executed`, `passed`, `failed`, `skipped`, and up to 10 `skipped_tests` names (`skipped_more` if more) across 6 runners (cargo test, pytest, Jest, Vitest, go test, node:test). Fails closed on 0 executed tests; green runs with skipped tests exit 0 by default and fail when `--strict-skips` is passed.
 - **Polyglot transitive callers (`src/engine/callers.rs`, `src/engine/polyglot_callers.rs`):** Cross-file caller graph resolution across **Rust, C/C++, Python, TS/JS, and Go**.
-- **Bonus `#18` Git lock hygiene & AGY host support:** Read-only `git` subprocesses pass `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` (`src/git.rs`); `chisel capture --hook` supports AGY camelCase `PostToolUse` payloads + transcript fallback; `chisel hook-install --host agy` configures `.agents/hooks.json`; `GEMINI.md` fallback for `agent-tools` group config (`src/tool_groups.rs`).
+- **Git lock hygiene & AGY host support:** Read-only `git` subprocesses pass `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0` (`src/git.rs`); `chisel capture --hook` supports AGY camelCase `PostToolUse` payloads + transcript fallback; `chisel hook-install --host agy` configures `.agents/hooks.json`; `GEMINI.md` fallback for `agent-tools` group config (`src/tool_groups.rs`).
 
 ### MCP tools
 
@@ -113,7 +113,7 @@ Chisel exposes **29 MCP tools** across **6 groups** (**22 read-only** tools carr
 | Tool | Answers |
 |---|---|
 | `analyze`, `update` | Build or incrementally refresh the snapshot; block until done (`waitSeconds` returns early `job_id`). `job_status` waits for a job; `cancel_job` stops one; `start_job` queues without waiting. |
-| `diff_impact` | Which tests to run for what changed? Changed tests first, then direct and transitive callers (Rust, C/C++, Python, TS/JS, Go), guard tests (`guards`), narrow `run` commands, deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, `verification_contract`, diff-scoped `suppressions[]`, 5-state `tool_ledger`, plus `tested_on_tree` / `not_run_on_tree`. |
+| `diff_impact` | Which tests to run for what changed? Changed tests first, then direct and transitive callers (Rust, C/C++, Python, TS/JS, Go), guard tests (`guards`), narrow `run` commands, `checkout`/`base_ref`/`head`, deterministic `risk_tier` (`R0`/`R1`/`R2`), `suppressions[]` (`allows_with_reason[]` apart), `tested_on_tree`/`not_run_on_tree`; `verbose: true` adds `verification_contract` and `tool_ledger`. |
 | `impact`, `suggest_tests` | Which tests cover specified files, ranked? |
 | `triage`, `risk_map`, `test_gaps` | Where is risk: churn, coupling, coverage gaps, single-author code, flaky trends, plus deterministic `risk_tier` (`R0`/`R1`/`R2`), `elevation_reasons`, and `verification_contract`? |
 | `churn`, `coupling`, `history` | How often does code change, and what changes together? `coupling` with `branches` (`--branches`) finds files edited across two or more live branches. |
@@ -171,7 +171,7 @@ A `PostToolUse` hook pipes test runs (cargo test, pytest, Jest, Vitest, go test,
 }}
 ```
 
-Without hooks, `chisel run -- <test command>` executes tests, enforces denominator honesty, emits `tool_ledger`, and captures results identically.
+Without hooks, `chisel run [--strict-skips] -- <test command>` executes tests, checks test counts, reports skipped names, emits `tool_ledger` in `--json` mode, and captures results identically.
 
 ### How it works
 
@@ -211,8 +211,7 @@ cargo build --release --locked
 
 ### Further documentation & license
 
-- **[AGENTS.md](AGENTS.md)** — Single-file agent guide (architecture map, statuses, invariants, Section 2 schemas, sharding, scale limits)
+- **[AGENTS.md](AGENTS.md)** — Single-file agent guide (architecture map, statuses, invariants, schemas, sharding, scale limits)
 - [ARCHITECTURE.md](ARCHITECTURE.md), [docs/AGENT_PLAYBOOK.md](docs/AGENT_PLAYBOOK.md), [docs/LLM_CONTRACT.md](docs/LLM_CONTRACT.md), [docs/CUSTOM_EXTRACTORS.md](docs/CUSTOM_EXTRACTORS.md), [docs/ZERO_DEPS.md](docs/ZERO_DEPS.md)
-- `chisel migrate path/to/chisel.db` copies recorded results from a legacy SQLite database into `.chisel/store`.
 
 MIT. See [LICENSE](LICENSE).

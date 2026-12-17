@@ -3,12 +3,11 @@
 //! - IDEA-12 C1: diff-scoped raw-text suppression guard
 //! - Bonus #18 / #190: README/catalog doc parity, Mem-Harness disabled-tool preservation, zero deps
 
-use chisel::gate_checks::{
-    count_compiler_warnings, evaluate_warning_ceiling, scan_diff_suppressions,
-};
+use chisel::gate_checks::{count_compiler_warnings, evaluate_warning_ceiling};
 use chisel::json::{self, Value};
 use chisel::risk_tier::{assess_diff, assess_file, FileRiskInput, RiskTier};
 use chisel::schemas::{READ_ONLY, TOOL_NAMES};
+use chisel::suppress::{scan_diff, Kind};
 use chisel::tool_groups::{ToolFilter, GROUPS};
 use std::collections::BTreeMap;
 use std::fs;
@@ -121,21 +120,30 @@ fn risk_tier_rules_r0_r1_r2_and_false_positive_guards() {
         }
     }
 
-    // Non-critical paths with substrings of auth/sign/lock MUST NOT false-positive to R2.
+    // Non-critical paths including token/lock/sign/wire/sigillum MUST NOT false-positive to R2.
     for safe in [
         "src/author.rs",
         "src/design.rs",
         "src/clock.rs",
         "src/block.rs",
+        "src/token.rs",
+        "src/lock.rs",
+        "src/sign.rs",
+        "src/wire.rs",
+        "src/sigillum.rs",
         "docs/notes.md",
     ] {
         let (tier, reasons) = assess_file(&input(safe, 0.10, false, 0, &none));
         assert_eq!(tier, RiskTier::R0, "{safe}: {reasons:?}");
     }
 
-    // R1 rules: manifest, multi-file code diff, and exact R1 critic_blocking_scope.
+    // R1 rules: manifest, multi-file code diff, import cycle, and plain-named critic_blocking_scope.
     assert_eq!(
         assess_file(&input("Cargo.toml", 0.0, false, 0, &none)).0,
+        RiskTier::R1
+    );
+    assert_eq!(
+        assess_file(&input("src/leaf.rs", 0.0, true, 0, &none)).0,
         RiskTier::R1
     );
     let r1_diff = assess_diff(
@@ -147,28 +155,34 @@ fn risk_tier_rules_r0_r1_r2_and_false_positive_guards() {
         &[],
     );
     assert_eq!(r1_diff.risk_tier, RiskTier::R1);
+    assert!(
+        !r1_diff
+            .required_oracles
+            .iter()
+            .any(|o| o == "diff_suppression_guard"),
+        "required_oracles must only name real tools: {:?}",
+        r1_diff.required_oracles
+    );
     let r1_scope = r1_diff.risk_tier.critic_blocking_scope();
     assert_eq!(
         r1_scope
-            .get("enforce_zero_silent_p2")
+            .get("block_on_medium_findings")
             .and_then(|v| v.as_bool()),
         Some(true)
     );
     assert_eq!(
         r1_scope
-            .get("enforce_full_sanitizer_matrix")
+            .get("sanitizers_required")
             .and_then(|v| v.as_bool()),
         Some(false)
     );
     assert_eq!(
-        r1_scope
-            .get("max_remediation_cycles")
-            .and_then(|v| v.as_i64()),
+        r1_scope.get("max_fix_rounds").and_then(|v| v.as_i64()),
         Some(2)
     );
 
-    // R2 rules: harness self-edit, gitleaks (#107), auth/crypto, migrations, lockfiles, ffi/unsafe,
-    // removed public API, risk_score >= 0.70, Tarjan SCC cycle.
+    // R2 rules: CI/hook/harness self-edit, gitleaks, auth/crypto, migrations, lockfiles, ffi/unsafe,
+    // removed public API, risk_score >= 0.70.
     for crit in [
         ".agent/policy.md",
         ".mem-harness/config.json",
@@ -193,10 +207,6 @@ fn risk_tier_rules_r0_r1_r2_and_false_positive_guards() {
         RiskTier::R2
     );
     assert_eq!(
-        assess_file(&input("src/leaf.rs", 0.0, true, 0, &none)).0,
-        RiskTier::R2
-    );
-    assert_eq!(
         assess_file(&input("src/leaf.rs", 0.70, false, 0, &none)).0,
         RiskTier::R2
     );
@@ -207,13 +217,13 @@ fn risk_tier_rules_r0_r1_r2_and_false_positive_guards() {
     let r2_scope = RiskTier::R2.critic_blocking_scope();
     assert_eq!(
         r2_scope
-            .get("enforce_full_sanitizer_matrix")
+            .get("sanitizers_required")
             .and_then(|v| v.as_bool()),
         Some(true)
     );
     assert_eq!(
         r2_scope
-            .get("enforce_adversarial_gate_redteam")
+            .get("gate_redteam_required")
             .and_then(|v| v.as_bool()),
         Some(true)
     );
@@ -255,38 +265,65 @@ fn diff_impact_and_risk_map_emit_contract5_gitleaks_r2_and_suppressions() {
     assert!(matches!(s(&rm, "risk_tier"), "R0" | "R1" | "R2"), "{out}");
     assert!(rm.get("verification_contract").is_some(), "{out}");
 
-    // 2. Editing ONLY `.gitleaks.toml` (#107) still auto-elevates diff_impact to R2.
+    // 2. Editing ONLY `.gitleaks.toml` auto-elevates diff_impact to R2; default answer omits
+    // verbose fields (`verification_contract`, `tool_ledger`), `--verbose` brings them back.
     fs::write(dir.join(".gitleaks.toml"), "[allowlist]\n").unwrap();
     let (code, out, err) = chisel_run(&dir, &["diff-impact", "--json"], "");
     assert_eq!(code, 0, "{err}");
     let doc = json::parse(&out).unwrap();
     assert_eq!(s(&doc, "risk_tier"), "R2", "{out}");
-    let vc = doc.get("verification_contract").unwrap();
-    assert_eq!(s(vc, "risk_tier"), "R2", "{out}");
-    assert!(out.contains("#107"), "{out}");
+    assert!(doc.get("verification_contract").is_none(), "{out}");
+    assert!(doc.get("tool_ledger").is_none(), "{out}");
+    assert!(out.contains("secret-scanner config modified"), "{out}");
+    assert!(!out.contains("#107"), "no private issue ids: {out}");
+
+    let (code_v, out_v, err_v) = chisel_run(&dir, &["diff-impact", "--json", "--verbose"], "");
+    assert_eq!(code_v, 0, "{err_v}");
+    let doc_v = json::parse(&out_v).unwrap();
+    let vc = doc_v.get("verification_contract").unwrap();
+    assert!(
+        vc.get("risk_tier").is_none(),
+        "no duplicate risk_tier: {out_v}"
+    );
+    assert!(
+        vc.get("elevation_reasons").is_none(),
+        "no duplicate elevation_reasons: {out_v}"
+    );
+    assert!(
+        doc_v
+            .get("tool_ledger")
+            .and_then(|v| v.as_array())
+            .is_some(),
+        "{out_v}"
+    );
     fs::remove_file(dir.join(".gitleaks.toml")).unwrap();
 
-    // 3. Removing a public API with afferent callers elevates to R2 + suppression guard flags #[allow(.
+    // 3. Removing a public API with external callers elevates to R2 + suppression guard flags bare #[allow(.
     fs::write(
         dir.join("src/api.rs"),
         "#[allow(dead_code)]\nfn private_leaf() -> i32 {\n    8\n}\n",
     )
     .unwrap();
-    let (code, out, err) = chisel_run(&dir, &["diff-impact", "--json"], "");
+    let (code, out, err) = chisel_run(&dir, &["diff-impact", "--json", "--verbose"], "");
     assert_eq!(code, 0, "{err}");
     let doc = json::parse(&out).unwrap();
     assert_eq!(s(&doc, "risk_tier"), "R2", "{out}");
     assert!(out.contains("public API removed"), "{out}");
     let sups = doc.get("suppressions").and_then(|v| v.as_array()).unwrap();
     assert_eq!(sups.len(), 1, "{out}");
-    assert_eq!(s(&sups[0], "pattern"), "#[allow(", "{out}");
+    assert_eq!(s(&sups[0], "kind"), "lint_allow", "{out}");
     assert_eq!(s(&sups[0], "file"), "src/api.rs", "{out}");
+    assert_eq!(s(&sups[0], "text"), "#[allow(dead_code)]", "{out}");
+    assert!(
+        sups[0].get("pattern").is_none() && sups[0].get("snippet").is_none(),
+        "{out}"
+    );
     let ledger = doc.get("tool_ledger").and_then(|v| v.as_array()).unwrap();
-    let guard = ledger
+    let di = ledger
         .iter()
-        .find(|e| s(e, "tool") == "diff_suppression_guard")
+        .find(|e| s(e, "tool") == "chisel_diff_impact")
         .unwrap();
-    assert_eq!(s(guard, "status"), "FAIL", "{out}");
+    assert_eq!(s(di, "status"), "FAIL", "{out}");
 }
 
 #[test]
@@ -358,101 +395,104 @@ fn monotonic_warning_ceiling_burn_down_ratchet() {
 
 #[test]
 fn diff_suppression_guard_catches_all_required_patterns() {
-    let diff = "\
-@@ -1,0 +1,14 @@
-+#[allow(unused)]
-+#[ignore]
-+# noqa: E501
-+x = 1  # type: ignore
-+// @ts-ignore
-+// @ts-expect-error
-+// eslint-disable-next-line
-+x := 1 //nolint:errcheck
-+// NOLINT
-+it.skip('x', () => {})
-+@pytest.mark.skip
-+t.Skip(\"later\")
-+# git commit --no-verify
-+KEY = \"abc\" # gitleaks:allow
-";
     let mut sections = BTreeMap::new();
-    sections.insert("src/all.txt".to_string(), diff.to_string());
-    let hits = scan_diff_suppressions(&sections, &[]);
-    let found: Vec<&str> = hits.iter().map(|h| h.pattern).collect();
-    for pat in [
-        "#[allow(",
-        "#[ignore]",
-        "# noqa",
-        "type: ignore",
-        "@ts-ignore",
-        "@ts-expect-error",
-        "eslint-disable",
-        "//nolint",
-        "NOLINT",
-        ".skip(",
-        "@pytest.mark.skip",
-        "t.Skip",
-        "--no-verify",
-        "gitleaks:allow",
-    ] {
-        assert!(found.contains(&pat), "missing {pat} in {found:?}");
-    }
-    assert_eq!(hits[0].line, 1);
-    assert_eq!(hits[13].line, 14);
+    sections.insert(
+        "src/a.rs".to_string(),
+        "@@ -1,0 +1,2 @@\n+#[allow(unused)]\n+#[ignore]\n".to_string(),
+    );
+    sections.insert(
+        "tests/a.py".to_string(),
+        "@@ -1,0 +1,3 @@\n+x = 1  # noqa: E501\n+y = 2  # type: ignore\n+@pytest.mark.skip\n"
+            .to_string(),
+    );
+    sections.insert(
+        "src/a.ts".to_string(),
+        "@@ -1,0 +1,4 @@\n+// @ts-ignore\n+// @ts-expect-error\n+// eslint-disable-next-line\n+it.skip('x', () => {})\n"
+            .to_string(),
+    );
+    sections.insert(
+        "a_test.go".to_string(),
+        "@@ -1,0 +1,2 @@\n+x := 1 //nolint:errcheck\n+t.Skip(\"later\")\n".to_string(),
+    );
+    sections.insert(
+        "src/a.cpp".to_string(),
+        "@@ -1,0 +1,1 @@\n+// NOLINT\n".to_string(),
+    );
+    sections.insert(
+        "scripts/push.sh".to_string(),
+        "@@ -1,0 +1,1 @@\n+git commit --no-verify\n".to_string(),
+    );
+    sections.insert(
+        "config.env".to_string(),
+        "@@ -1,0 +1,1 @@\n+KEY = \"abc\" # gitleaks:allow\n".to_string(),
+    );
+    let scan = scan_diff(&sections, &[], &|_| None);
+    let kinds: Vec<Kind> = scan.suppressions.iter().map(|h| h.kind).collect();
+    assert_eq!(scan.suppressions.len(), 14, "{:?}", scan.suppressions);
+    assert!(kinds.contains(&Kind::TestSkip));
+    assert!(kinds.contains(&Kind::LintAllow));
+    assert!(kinds.contains(&Kind::LintComment));
+    assert!(kinds.contains(&Kind::HookBypass));
+    assert!(kinds.contains(&Kind::SecretScanAllow));
 }
 
 #[test]
 fn diff_suppression_guard_handles_whitespace_case_and_multiple_hits_per_line() {
     let diff = "\
-@@ -1,0 +1,14 @@
+@@ -1,0 +1,12 @@
 +#[ allow(dead_code) ]
 +# [ allow ( unused_variables ) ]
 +#![ allow(warnings) ]
 +#[ ignore ]
 +#[ ignore = \"slow\" ]
 +#[ ignore ( \"later\" ) ]
-+x = 1  # NOQA
-+y = 2  #noqa: F401
-+SECRET = \"abc\"  # GITLEAKS:ALLOW
-+#[ignore] // git commit --no-verify
-+#[ allow(dead_code) ] #[ ignore ] // GITLEAKS:ALLOW # NOQA
-+// café #[ ignore ] # NOQA
-+#[allowed_custom] #[ignored_attr] # noqatest
++#[ allow(dead_code) ] #[ ignore ] // GITLEAKS:ALLOW
++// café #[ ignore ]
++#[allowed_custom] #[ignored_attr]
 +fn clean_function() -> i32 { 42 }
++#[allow(dead_code, reason = \"explicitly kept\")]
++fn reasoned() {}
 ";
     let mut sections = BTreeMap::new();
     sections.insert("src/edge.rs".to_string(), diff.to_string());
-    let hits = scan_diff_suppressions(&sections, &[]);
+    let scan = scan_diff(&sections, &[], &|_| None);
 
-    let patterns_on = |line: usize| -> Vec<&str> {
-        hits.iter()
+    let kinds_on = |line: usize| -> Vec<&'static str> {
+        scan.suppressions
+            .iter()
             .filter(|h| h.line == line)
-            .map(|h| h.pattern)
+            .map(|h| h.kind.as_str())
             .collect()
     };
-    assert_eq!(patterns_on(1), vec!["#[allow("]);
-    assert_eq!(patterns_on(2), vec!["#[allow("]);
-    assert_eq!(patterns_on(3), vec!["#[allow("]);
-    assert_eq!(patterns_on(4), vec!["#[ignore]"]);
-    assert_eq!(patterns_on(5), vec!["#[ignore]"]);
-    assert_eq!(patterns_on(6), vec!["#[ignore]"]);
-    assert_eq!(patterns_on(7), vec!["# noqa"]);
-    assert_eq!(patterns_on(8), vec!["# noqa"]);
-    assert_eq!(patterns_on(9), vec!["gitleaks:allow"]);
-    assert_eq!(patterns_on(10), vec!["#[ignore]", "--no-verify"]);
+    assert_eq!(kinds_on(1), vec!["lint_allow"]);
+    assert_eq!(kinds_on(2), vec!["lint_allow"]);
+    assert_eq!(kinds_on(3), vec!["lint_allow"]);
+    assert_eq!(kinds_on(4), vec!["test_skip"]);
+    assert_eq!(kinds_on(5), vec!["test_skip"]);
+    assert_eq!(kinds_on(6), vec!["test_skip"]);
     assert_eq!(
-        patterns_on(11),
-        vec!["#[allow(", "#[ignore]", "# noqa", "gitleaks:allow"]
+        kinds_on(7),
+        vec!["lint_allow", "test_skip", "secret_scan_allow"]
     );
-    assert_eq!(patterns_on(12), vec!["#[ignore]", "# noqa"]);
     assert!(
-        patterns_on(13).is_empty(),
-        "false positives on line 13: {:?}",
-        patterns_on(13)
+        kinds_on(8).is_empty(),
+        "comment must not trigger Rust attr: {:?}",
+        kinds_on(8)
     );
-    assert!(patterns_on(14).is_empty());
+    assert!(
+        kinds_on(9).is_empty(),
+        "false positives on line 9: {:?}",
+        kinds_on(9)
+    );
+    assert!(kinds_on(10).is_empty());
+    assert!(
+        kinds_on(11).is_empty(),
+        "reasoned allow belongs in allows_with_reason"
+    );
+    assert_eq!(scan.allows_with_reason.len(), 1);
+    assert_eq!(scan.allows_with_reason[0].line, 11);
 
-    // End-to-end `chisel diff-impact --json` catches whitespace/case variants and multi-hit lines.
+    // End-to-end `chisel diff-impact --json` catches language-appropriate suppressions only.
     let dir = scratch("sup-edge");
     write_files(
         &dir,
@@ -467,38 +507,24 @@ fn diff_suppression_guard_handles_whitespace_case_and_multiple_hits_per_line() {
         dir.join("src/mod.py"),
         "\
 def f():
-    # #[ allow(dead_code) ]
-    # #[ ignore ]
-    # GITLEAKS:ALLOW
-    # NOQA
-    # #[ignore] --no-verify
-    return 2
+    x = 1  # GITLEAKS:ALLOW
+    y = 2  # NOQA
+    return x + y
 ",
     )
     .unwrap();
-    let (code, out, err) = chisel_run(&dir, &["diff-impact", "--json"], "");
+    let (code, out, err) = chisel_run(&dir, &["diff-impact", "--json", "--verbose"], "");
     assert_eq!(code, 0, "{err}");
     let doc = json::parse(&out).unwrap();
     let sups = doc.get("suppressions").and_then(|v| v.as_array()).unwrap();
-    let got: Vec<&str> = sups.iter().map(|h| s(h, "pattern")).collect();
-    assert_eq!(
-        got,
-        vec![
-            "#[allow(",
-            "#[ignore]",
-            "gitleaks:allow",
-            "# noqa",
-            "#[ignore]",
-            "--no-verify"
-        ],
-        "{out}"
-    );
+    let got: Vec<&str> = sups.iter().map(|h| s(h, "kind")).collect();
+    assert_eq!(got, vec!["secret_scan_allow", "lint_comment"], "{out}");
     let ledger = doc.get("tool_ledger").and_then(|v| v.as_array()).unwrap();
-    let guard = ledger
+    let di = ledger
         .iter()
-        .find(|e| s(e, "tool") == "diff_suppression_guard")
+        .find(|e| s(e, "tool") == "chisel_diff_impact")
         .unwrap();
-    assert_eq!(s(guard, "status"), "FAIL", "{out}");
+    assert_eq!(s(di, "status"), "FAIL", "{out}");
 }
 
 #[test]
