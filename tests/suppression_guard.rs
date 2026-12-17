@@ -838,3 +838,69 @@ fn p2_suppression_guard_edge_cases() {
         scan.suppressions
     );
 }
+
+#[test]
+fn p3_pure_deletion_around_untouched_rust_attributes() {
+    // 1. Pure deletion of a `"`-bearing line immediately below an untouched single-line
+    // `#[allow(dead_code)]` (`@@ -2 +1,0 @@`) MUST NOT flag line 1.
+    let pure_del_file = "#[allow(dead_code)]\nfn f() {}\n";
+    let pure_del_diff = section("FILE src/pure_del.rs\n@@ -2 +1,0 @@\n-// \"legacy\" helper\n");
+    let scan = scan_diff(&pure_del_diff, &[], &|_| Some(pure_del_file.to_string()));
+    assert!(
+        scan.suppressions.is_empty(),
+        "pure deletion below untouched #[allow] must not flag line 1: {:?}",
+        scan.suppressions
+    );
+
+    // 2. Pure deletion of a `reason`-bearing line immediately below an untouched multiline
+    // `#[allow(...)]` (`@@ -4 +3,0 @@`) MUST NOT flag line 1.
+    let below_multi_file = "#[allow(\n    dead_code,\n)]\nfn f() {}\n";
+    let below_multi_diff =
+        section("FILE src/below_multi.rs\n@@ -4 +3,0 @@\n-// reason: old helper\n");
+    let scan = scan_diff(&below_multi_diff, &[], &|_| {
+        Some(below_multi_file.to_string())
+    });
+    assert!(
+        scan.suppressions.is_empty(),
+        "pure deletion below untouched multiline #[allow] must not flag: {:?}",
+        scan.suppressions
+    );
+
+    // 3. Pure deletion at top of file (`@@ -1 +0,0 @@`) immediately above an untouched multiline
+    // `#[allow(...)]` MUST NOT flag line 1.
+    let above_multi_diff = section("FILE src/above_multi.rs\n@@ -1 +0,0 @@\n-// \"top\" banner\n");
+    let scan = scan_diff(&above_multi_diff, &[], &|_| {
+        Some(below_multi_file.to_string())
+    });
+    assert!(
+        scan.suppressions.is_empty(),
+        "pure deletion above untouched multiline #[allow] must not flag: {:?}",
+        scan.suppressions
+    );
+
+    // 4. Positive control: pure deletion of `reason = "keep",` strictly INSIDE an enclosing
+    // multiline `#[allow(...)]` (`@@ -3 +2,0 @@`) MUST still be caught.
+    let inside_del_file = "#[allow(\n    dead_code,\n)]\nfn f() {}\n";
+    let inside_del_diff =
+        section("FILE src/inside_del.rs\n@@ -3 +2,0 @@\n-    reason = \"keep\",\n");
+    let scan = scan_diff(&inside_del_diff, &[], &|_| {
+        Some(inside_del_file.to_string())
+    });
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(1, "lint_allow")],
+        "pure deletion of reason inside multiline #[allow] must still be caught: {:?}",
+        scan.suppressions
+    );
+
+    // 5. Pure deletion with `-U3` context lines below untouched `#[allow(dead_code)]` MUST NOT flag.
+    let ctx_diff = section(
+        "FILE src/ctx_del.rs\n@@ -1,3 +1,2 @@\n #[allow(dead_code)]\n-// \"legacy\" helper\n fn f() {}\n",
+    );
+    let scan = scan_diff(&ctx_diff, &[], &|_| Some(pure_del_file.to_string()));
+    assert!(
+        scan.suppressions.is_empty(),
+        "context-diff pure deletion below untouched #[allow] must not flag: {:?}",
+        scan.suppressions
+    );
+}

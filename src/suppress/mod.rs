@@ -85,6 +85,8 @@ pub struct Scan {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Hunk {
     pub new_start: usize,
+    /// 1-based line in the new file immediately preceding deleted lines (`0` if before line 1).
+    pub del_after: Option<usize>,
     pub removed: Vec<(usize, String)>,
     pub added: Vec<(usize, String)>,
 }
@@ -92,13 +94,16 @@ pub struct Hunk {
 /// The hunks of one file's unified diff section.
 pub fn hunks_of_section(section: &str) -> Vec<Hunk> {
     let mut out: Vec<Hunk> = Vec::new();
-    let (mut old_line, mut new_line) = (0usize, 0usize);
-    let first_number = |part: &str| -> usize {
-        part.chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect::<String>()
-            .parse()
-            .unwrap_or(1)
+    let (mut old_line, mut new_line, mut new_count) = (0usize, 0usize, 1usize);
+    let parse_num = |s: &str| -> Option<usize> {
+        let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    };
+    let parse_range = |part: &str| -> (usize, usize) {
+        let mut it = part.splitn(2, ',');
+        let start = it.next().and_then(parse_num).unwrap_or(1);
+        let count = it.next().and_then(parse_num).unwrap_or(1);
+        (start, count)
     };
     for line in section.lines() {
         if let Some(rest) = line.strip_prefix("@@ ") {
@@ -106,15 +111,18 @@ pub fn hunks_of_section(section: &str) -> Vec<Hunk> {
             old_line = parts
                 .next()
                 .and_then(|p| p.strip_prefix('-'))
-                .map(first_number)
+                .map(|p| parse_range(p).0)
                 .unwrap_or(1);
-            new_line = parts
+            let (ns, nc) = parts
                 .next()
                 .and_then(|p| p.strip_prefix('+'))
-                .map(first_number)
-                .unwrap_or(1);
+                .map(parse_range)
+                .unwrap_or((1, 1));
+            new_line = ns;
+            new_count = nc;
             out.push(Hunk {
-                new_start: new_line.max(1),
+                new_start: ns,
+                del_after: None,
                 removed: Vec::new(),
                 added: Vec::new(),
             });
@@ -130,6 +138,13 @@ pub fn hunks_of_section(section: &str) -> Vec<Hunk> {
             hunk.added.push((new_line.max(1), added.to_string()));
             new_line = new_line.max(1) + 1;
         } else if let Some(removed) = line.strip_prefix('-') {
+            if hunk.del_after.is_none() {
+                hunk.del_after = Some(if new_count == 0 {
+                    new_line
+                } else {
+                    new_line.saturating_sub(1)
+                });
+            }
             hunk.removed.push((old_line.max(1), removed.to_string()));
             old_line = old_line.max(1) + 1;
         } else if line.starts_with(' ') {
@@ -288,27 +303,31 @@ pub fn scan_diff(
                         t.contains("ignore") || t.contains("allow") || t.contains("expect")
                     });
                     if reason_touched || attr_kw_added {
-                        let range_start = hunk
-                            .added
-                            .first()
-                            .map(|(n, _)| n.saturating_sub(1))
-                            .unwrap_or_else(|| hunk.new_start.saturating_sub(1));
-                        let range_end = hunk
-                            .added
-                            .last()
-                            .map(|(n, _)| n.saturating_sub(1))
-                            .unwrap_or(range_start);
-                        for hit in rust_enclosing_hits(lx, range_start, range_end) {
-                            let attr_line_no = hit.line + 1;
-                            if hunk.added.iter().any(|(n, _)| *n == attr_line_no) {
-                                continue;
-                            }
-                            let relevant = (hit.kind == Kind::TestSkip && attr_kw_added)
-                                || (hit.kind == Kind::LintAllow
-                                    && (reason_touched || attr_kw_added));
-                            if relevant {
-                                let attr_text = lx.line(hit.line).to_string();
-                                added.push((file.clone(), attr_line_no, attr_text, hit, None));
+                        let span = if let (Some((first, _)), Some((last, _))) =
+                            (hunk.added.first(), hunk.added.last())
+                        {
+                            Some((first.saturating_sub(1), last.saturating_sub(1), false))
+                        } else if let Some(del_after) = hunk.del_after.filter(|&n| n > 0) {
+                            let boundary = del_after - 1;
+                            Some((boundary, boundary, true))
+                        } else {
+                            None
+                        };
+                        if let Some((range_start, range_end, strict_boundary)) = span {
+                            for hit in
+                                rust_enclosing_hits(lx, range_start, range_end, strict_boundary)
+                            {
+                                let attr_line_no = hit.line + 1;
+                                if hunk.added.iter().any(|(n, _)| *n == attr_line_no) {
+                                    continue;
+                                }
+                                let relevant = (hit.kind == Kind::TestSkip && attr_kw_added)
+                                    || (hit.kind == Kind::LintAllow
+                                        && (reason_touched || attr_kw_added));
+                                if relevant {
+                                    let attr_text = lx.line(hit.line).to_string();
+                                    added.push((file.clone(), attr_line_no, attr_text, hit, None));
+                                }
                             }
                         }
                     }

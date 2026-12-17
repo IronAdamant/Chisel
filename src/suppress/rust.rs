@@ -156,16 +156,29 @@ pub(super) fn rust_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
     }
 }
 
-/// Rust attributes (`TestSkip` or bare `LintAllow`) whose `[...]` span overlaps
-/// `range_start..=range_end` (0-based line indices).
+/// Rust attributes (`TestSkip` or bare `LintAllow`) whose `[...]` span overlaps the changed
+/// lines in the new file.
+///
+/// For added/modified lines (`strict_boundary == false`), `line..=end_line` must overlap
+/// `range_start..=range_end` (0-based). For a pure deletion strictly between 0-based
+/// `range_start` and `range_start + 1` (`strict_boundary == true`), the attribute must strictly
+/// span across that deletion boundary (`line <= range_start && end_line > range_start`).
 pub(super) fn rust_enclosing_hits(
     lx: &Lexed<'_>,
     range_start: usize,
     range_end: usize,
+    strict_boundary: bool,
 ) -> Vec<Hit> {
     let mut out = Vec::new();
+    let Some(last_line) = lx.line_count().checked_sub(1) else {
+        return out;
+    };
+    if range_start > last_line {
+        return out;
+    }
+    let scan_to = range_end.min(last_line);
     let scan_from = range_start.saturating_sub(32);
-    for line in scan_from..=range_end {
+    for line in scan_from..=scan_to {
         let (from, to) = lx.line_span(line);
         for at in find_all(lx.text, from, to, "#", false) {
             if lx.zone(at) != Zone::Code {
@@ -175,7 +188,12 @@ pub(super) fn rust_enclosing_hits(
                 continue;
             };
             let end_line = lx.line_of_offset(end_byte.saturating_sub(1));
-            if end_line < range_start || line > range_end {
+            let overlaps = if strict_boundary {
+                line <= range_start && end_line > range_start
+            } else {
+                line <= range_end && end_line >= range_start
+            };
+            if !overlaps {
                 continue;
             }
             let mut found = Vec::new();
