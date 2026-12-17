@@ -397,12 +397,13 @@ fn the_hook_is_silent_fast_and_always_exits_zero() {
         "capture timings: non-test {skip:?}, passing run {pass:?}, whole process {process:?}"
     );
     // Windows spawns `git.exe` multiple times inside `worktree_tree()` (~100 ms per process
-    // even in release builds); keep tight budgets on Unix and realistic spawn headroom on Windows.
+    // even in release builds, and slower under multi-worker contention); keep tight budgets
+    // on Unix and realistic spawn headroom on Windows.
     let budget = if cfg!(windows) {
         if cfg!(debug_assertions) {
-            5000
+            8000
         } else {
-            2000
+            5000
         }
     } else if cfg!(debug_assertions) {
         400

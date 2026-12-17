@@ -53,7 +53,8 @@ Status values: `no_data`, `no_changes`, `no_edges`, `git_error`, `stale_db`, `er
 | `src/risk_tier.rs` | Deterministic `R0`/`R1`/`R2` blast-radius risk tier and verbose `verification_contract`. |
 | `src/suppress/mod.rs` | Syntax-aware diff suppression guard orchestration (`suppressions` vs `allows_with_reason`). |
 | `src/suppress/lex.rs` | Language syntax classifier and lexical zone scanner (code, comment, string literal). |
-| `src/suppress/lang.rs` | Language-specific suppression detectors (Rust, Python, JS/TS, Go, JVM, C/C++, scripts). |
+| `src/suppress/lang.rs` | Language-specific suppression detectors (Python, JS/TS, Go, JVM, C/C++, scripts). |
+| `src/suppress/rust.rs` | Rust attribute suppression detector (`#[ignore]`, `#[allow]`, `#[expect]`, `#[cfg_attr]`). |
 | `src/gate_checks.rs` | 5-state `tool_ledger`, monotonic warning ceilings, and public-symbol diff helpers. |
 | `src/extract/mod.rs` | Scanner entry. |
 | `src/extract/python.rs` | Python units. |

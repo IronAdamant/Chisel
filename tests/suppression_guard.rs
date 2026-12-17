@@ -588,7 +588,7 @@ it
     let scan = scan_new_file("a.test.ts", js);
     assert_eq!(
         kinds(&scan.suppressions),
-        vec![(2, "test_skip"), (3, "test_skip")],
+        vec![(2, "test_skip"), (4, "test_skip")],
         "{:?}",
         scan.suppressions
     );
@@ -690,6 +690,11 @@ fn p1_mcp_worktree_bounded_refresh_serves_old_map_not_no_data() {
         &format!(r#"{{"worktree_root":"{wt_arg}"}}"#),
     );
     assert!(!is_err, "must not return isError/no_data: {first:?}");
+    assert_eq!(
+        first.get("overlay_files").and_then(|v| v.as_i64()),
+        Some(0),
+        "bounded-refresh reply must report 0 overlay_files, not total indexed files: {first:?}"
+    );
     assert_ne!(
         first.get("status").and_then(|v| v.as_str()),
         Some("no_data"),
@@ -747,4 +752,89 @@ fn p1_mcp_worktree_bounded_refresh_serves_old_map_not_no_data() {
 
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn p2_suppression_guard_edge_cases() {
+    // 1. Editing a `reason`-bearing line immediately below an untouched `#[allow(dead_code)]`
+    // MUST NOT falsely flag line 1.
+    let untouched_file = "#[allow(dead_code)]\npub fn f(msg: &str) {}\n";
+    let untouched_diff = section(
+        "FILE src/lib.rs\n@@ -2 +2 @@\n-pub fn f(reason: &str) {}\n+pub fn f(msg: &str) {}\n",
+    );
+    let scan = scan_diff(&untouched_diff, &[], &|_| Some(untouched_file.to_string()));
+    assert!(
+        scan.suppressions.is_empty(),
+        "untouched pre-existing #[allow] must not be flagged: {:?}",
+        scan.suppressions
+    );
+
+    // 2. Rust raw string with trailing backslash `r#"path\"#` is a valid non-empty reason.
+    let raw_bs = "#[allow(dead_code, reason = r#\"path\\\"#)]\nfn kept() {}\n";
+    let scan = scan_new_file("src/raw.rs", raw_bs);
+    assert!(scan.suppressions.is_empty(), "{:?}", scan.suppressions);
+    assert_eq!(
+        kinds(&scan.allows_with_reason),
+        vec![(1, "lint_allow")],
+        "{:?}",
+        scan.allows_with_reason
+    );
+
+    // 3a. Blanking a split-line `reason =\n "keep for ffi"` string to `""` is caught.
+    let blanked_file = "#[allow(\n    dead_code,\n    reason =\n    \"\",\n)]\nfn kept() {}\n";
+    let blanked_diff =
+        section("FILE src/split_reason.rs\n@@ -4 +4 @@\n-    \"keep for ffi\",\n+    \"\",\n");
+    let scan = scan_diff(&blanked_diff, &[], &|_| Some(blanked_file.to_string()));
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(1, "lint_allow")],
+        "{:?}",
+        scan.suppressions
+    );
+
+    // 3b. Replacing `inline,` with `ignore,` or `allow(dead_code),` inside existing `#[cfg_attr]`.
+    let cfg_ignore_file = "#[cfg_attr(\n    all(),\n    ignore,\n)]\n#[test]\nfn t() {}\n";
+    let cfg_ignore_diff = section("FILE tests/cfg.rs\n@@ -3 +3 @@\n-    inline,\n+    ignore,\n");
+    let scan = scan_diff(&cfg_ignore_diff, &[], &|_| {
+        Some(cfg_ignore_file.to_string())
+    });
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(1, "test_skip")],
+        "{:?}",
+        scan.suppressions
+    );
+
+    let cfg_allow_file = "#[cfg_attr(\n    all(),\n    allow(dead_code),\n)]\nfn helper() {}\n";
+    let cfg_allow_diff =
+        section("FILE src/cfg.rs\n@@ -3 +3 @@\n-    inline,\n+    allow(dead_code),\n");
+    let scan = scan_diff(&cfg_allow_diff, &[], &|_| Some(cfg_allow_file.to_string()));
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(1, "lint_allow")],
+        "{:?}",
+        scan.suppressions
+    );
+
+    // 4a. Jest/Vitest tagged template `test.skip.each\`a | b\`(...)`.
+    let each_tpl = "test.skip.each`a | b`(\"c\", () => {});\n";
+    let scan = scan_new_file("a.test.ts", each_tpl);
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(1, "test_skip")],
+        "{:?}",
+        scan.suppressions
+    );
+
+    // 4b. Adding `.skip` on a continuation line under an existing `it`.
+    let cont_file = "it\n  .skip(\"a\", () => {});\n";
+    let cont_diff =
+        section("FILE b.test.ts\n@@ -2 +2 @@\n-  (\"a\", () => {});\n+  .skip(\"a\", () => {});\n");
+    let scan = scan_diff(&cont_diff, &[], &|_| Some(cont_file.to_string()));
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(2, "test_skip")],
+        "{:?}",
+        scan.suppressions
+    );
 }

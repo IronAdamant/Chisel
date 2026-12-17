@@ -15,10 +15,12 @@
 
 mod lang;
 mod lex;
+mod rust;
 
 use crate::json::Value;
-use lang::{line_hits, rust_enclosing_bare_allows, Hit};
+use lang::{line_hits, Hit};
 use lex::{classify, Family, Lexed, Syntax};
+use rust::rust_enclosing_hits;
 use std::collections::BTreeMap;
 
 /// Maximum `allows_with_reason` entries returned inline (`allows_with_reason_total` reports more).
@@ -215,10 +217,15 @@ pub fn scan_diff(
         }
         let hunks = hunks_of_section(section);
         let wanted = hunks.iter().any(|h| {
-            h.added
-                .iter()
-                .chain(&h.removed)
-                .any(|(_, t)| could_mark(t) || (family == Family::Rust && t.contains("reason")))
+            h.added.iter().chain(&h.removed).any(|(_, t)| {
+                could_mark(t)
+                    || (family == Family::Rust
+                        && (t.contains('"')
+                            || t.contains("reason")
+                            || t.contains("ignore")
+                            || t.contains("allow")
+                            || t.contains("expect")))
+            })
         });
         if !wanted {
             continue;
@@ -268,16 +275,42 @@ pub fn scan_diff(
                     ));
                 }
             }
-            // If a hunk removed or changed a `reason = "..."` line inside an existing multiline
-            // Rust `#[allow(...)]`/`#[expect(...)]` attribute starting above the hunk, report the
-            // attribute as a newly bare suppression when it no longer carries a reason.
-            if family == Family::Rust && hunk.removed.iter().any(|(_, t)| t.contains("reason")) {
+            // If a hunk modified or removed lines inside an existing multiline Rust attribute
+            // (e.g. removing/blanking a `reason` string or changing `inline` to `ignore`/`allow`
+            // inside `#[cfg_attr(...)]`), re-evaluate that enclosing attribute in the new file.
+            if family == Family::Rust {
                 if let Some(lx) = &lexed {
-                    let target_line = hunk.new_start.saturating_sub(1);
-                    for hit in rust_enclosing_bare_allows(lx, target_line) {
-                        let attr_line_no = hit.line + 1;
-                        let attr_text = lx.line(hit.line).to_string();
-                        added.push((file.clone(), attr_line_no, attr_text, hit, None));
+                    let reason_touched = hunk
+                        .removed
+                        .iter()
+                        .any(|(_, t)| t.contains("reason") || t.contains('"'));
+                    let attr_kw_added = hunk.added.iter().any(|(_, t)| {
+                        t.contains("ignore") || t.contains("allow") || t.contains("expect")
+                    });
+                    if reason_touched || attr_kw_added {
+                        let range_start = hunk
+                            .added
+                            .first()
+                            .map(|(n, _)| n.saturating_sub(1))
+                            .unwrap_or_else(|| hunk.new_start.saturating_sub(1));
+                        let range_end = hunk
+                            .added
+                            .last()
+                            .map(|(n, _)| n.saturating_sub(1))
+                            .unwrap_or(range_start);
+                        for hit in rust_enclosing_hits(lx, range_start, range_end) {
+                            let attr_line_no = hit.line + 1;
+                            if hunk.added.iter().any(|(n, _)| *n == attr_line_no) {
+                                continue;
+                            }
+                            let relevant = (hit.kind == Kind::TestSkip && attr_kw_added)
+                                || (hit.kind == Kind::LintAllow
+                                    && (reason_touched || attr_kw_added));
+                            if relevant {
+                                let attr_text = lx.line(hit.line).to_string();
+                                added.push((file.clone(), attr_line_no, attr_text, hit, None));
+                            }
+                        }
                     }
                 }
             }

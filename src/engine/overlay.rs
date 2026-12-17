@@ -316,8 +316,6 @@ impl Engine {
         let refreshed = if skip_overlay_refresh {
             // Persist the cloned base snapshot so read tools that call `self.store.reload()`
             // (such as `diff_impact`) answer from main's old map instead of seeing `no_data`.
-            // Drop BASE_FILE so the next call re-checks whether main's catch-up job finished.
-            let _ = fs::remove_file(dir.join(BASE_FILE));
             overlay
                 .store
                 .save()
@@ -338,18 +336,22 @@ impl Engine {
             Ok(_) => overlay.dispatch(name, &without_worktree(args)),
             Err(e) => Err(e),
         };
+        // Compute overlay delta before dropping BASE_FILE so bounded-refresh replies report 0
+        // instead of total indexed files; dropping BASE_FILE ensures the next call re-checks main.
         let changed = overlay_files(&overlay, &dir);
+        if skip_overlay_refresh {
+            let _ = fs::remove_file(dir.join(BASE_FILE));
+        }
         // The overlay follows the worktree's HEAD; say so if it does not (a background job
         // catching up main, or a refresh that failed).
         let stale_fields = if matches!(name, "analyze" | "update") {
             Vec::new()
         } else {
-            match (
-                crate::store::meta_get(&overlay.store.doc, "analyzed_head"),
-                overlay.head_now(),
-            ) {
+            let overlay_at = crate::store::meta_get(&overlay.store.doc, "analyzed_head");
+            let wt_head = overlay.head_now();
+            match (overlay_at.as_deref(), wt_head.as_deref()) {
                 (Some(at), Some(head)) if at != head => {
-                    let behind = overlay.git.count_between(&at, &head);
+                    let behind = overlay.git.count_between(at, head);
                     let at_ts = analysed_at_of(&overlay.store.doc, &self.store.snapshot_path());
                     let age_str = if let Some(id) = &main_job {
                         let est = refresh_estimate(behind);
@@ -357,15 +359,36 @@ impl Engine {
                         let me = self.tool_name(name);
                         format!(
                             "{}; update job {id} started: about {est}; ask again in {est}, this answer is from the old map. Call {job_status} with job_id {id} once it ends, then {me} again.",
-                            age_text(&at, &head, behind)
+                            age_text(at, head, behind)
                         )
                     } else {
                         format!(
                             "{}; this answer is from the old map",
-                            age_text(&at, &head, behind)
+                            age_text(at, head, behind)
                         )
                     };
                     behind_fields(age_str, behind, at_ts, main_job)
+                }
+                _ if skip_overlay_refresh => {
+                    if let Some(id) = main_job {
+                        let main_at = crate::store::meta_get(&self.store.doc, "analyzed_head")
+                            .unwrap_or_default();
+                        let main_head = self.head_now().unwrap_or_default();
+                        let behind = (!main_at.is_empty() && !main_head.is_empty())
+                            .then(|| self.git.count_between(&main_at, &main_head))
+                            .flatten();
+                        let at_ts = analysed_at_of(&self.store.doc, &self.store.snapshot_path());
+                        let est = refresh_estimate(behind);
+                        let job_status = self.tool_name("job_status");
+                        let me = self.tool_name(name);
+                        let age_str = format!(
+                            "{}; update job {id} started: about {est}; ask again in {est}, this answer is from the old map. Call {job_status} with job_id {id} once it ends, then {me} again.",
+                            age_text(&main_at, &main_head, behind)
+                        );
+                        behind_fields(age_str, behind, at_ts, Some(id))
+                    } else {
+                        Vec::new()
+                    }
                 }
                 _ => Vec::new(),
             }

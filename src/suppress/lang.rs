@@ -1,6 +1,7 @@
 //! Language-specific marker detectors for the diff suppression guard.
 
-use super::lex::{find_all, ident_at, is_ident, skip_trivia, skip_ws, Family, Lexed, Syntax, Zone};
+use super::lex::{find_all, ident_at, is_ident, skip_trivia, Family, Lexed, Syntax, Zone};
+use super::rust::rust_hits;
 use super::Kind;
 
 /// One marker found on a line, before the rules about what the diff adds.
@@ -13,200 +14,81 @@ pub(super) struct Hit {
     pub(super) mark: String,
 }
 
-/// A Rust attribute's content: the text between `[` and its `]`, with comments and the insides
-/// of string literals blanked, the same text as written, and the byte offset past `]`.
-/// `at` is the `#`.
-pub(super) fn rust_attr_span(lx: &Lexed<'_>, at: usize) -> Option<(String, String, usize)> {
-    let b = lx.text.as_bytes();
-    let mut j = skip_trivia(lx, at + 1);
-    if b.get(j) == Some(&b'!') {
-        j = skip_trivia(lx, j + 1);
-    }
-    if b.get(j) != Some(&b'[') {
-        return None;
-    }
-    let open = j + 1;
-    let mut depth = 1usize;
-    let mut k = open;
-    while k < b.len() && k < open + 8192 {
-        if lx.zone(k) == Zone::Code {
-            match b[k] {
-                b'[' | b'(' | b'{' => depth += 1,
-                b']' | b')' | b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        k += 1;
-    }
-    let end = k.min(b.len());
-    let raw = lx.text.get(open..end)?.to_string();
-    let code: String = raw
-        .bytes()
-        .enumerate()
-        .map(|(i, c)| match lx.zone(open + i) {
-            Zone::Code => c as char,
-            // Preserve string delimiters only inside actual string literals (never inside comments).
-            Zone::Str if c == b'"' => '"',
-            _ => ' ',
-        })
-        .collect();
-    Some((code, raw, (end + 1).min(b.len())))
-}
-
-/// `reason = "..."` with non-blank text inside the quotes.
-fn has_reason(code: &str, raw: &str) -> bool {
-    let b = code.as_bytes();
-    let rb = raw.as_bytes();
-    find_all(code, 0, code.len(), "reason", false)
-        .into_iter()
-        .any(|at| {
-            if at > 0 && is_ident(b[at - 1]) {
-                return false;
-            }
-            let eq = skip_ws(b, at + 6);
-            if b.get(eq) != Some(&b'=') {
-                return false;
-            }
-            let open = skip_ws(b, eq + 1);
-            if b.get(open) != Some(&b'"') {
-                return false;
-            }
-            // Find the closing unescaped quote in the string literal.
-            let mut p = open + 1;
-            let mut close = None;
-            while p < b.len() {
-                if b[p] == b'"' {
-                    let mut backslashes = 0usize;
-                    let mut q = p;
-                    while q > open + 1 && rb.get(q - 1) == Some(&b'\\') {
-                        backslashes += 1;
-                        q -= 1;
-                    }
-                    if backslashes.is_multiple_of(2) {
-                        close = Some(p);
-                        break;
-                    }
-                }
-                p += 1;
-            }
-            close.is_some_and(|close| {
-                raw.get(open + 1..close)
-                    .is_some_and(|inner| !inner.trim().is_empty())
-            })
-        })
-}
-
-/// What one attribute item is: `ignore`, `allow(...)`, `expect(...)`, or `cfg_attr(cond, items)`.
-fn rust_attr_item(code: &str, raw: &str, out: &mut Vec<(Kind, bool)>) {
-    let lead = code.len() - code.trim_start().len();
-    let (code, raw) = (&code[lead..], raw.get(lead..).unwrap_or(""));
-    let b = code.as_bytes();
-    let name = ident_at(b, 0);
-    let after = skip_ws(b, name.len());
-    match name {
-        b"ignore" if matches!(b.get(after), None | Some(b'=' | b'(')) => {
-            out.push((Kind::TestSkip, false));
-        }
-        b"allow" | b"expect" if b.get(after) == Some(&b'(') => {
-            out.push((Kind::LintAllow, has_reason(code, raw)));
-        }
-        b"cfg_attr" if b.get(after) == Some(&b'(') => {
-            let inner_end = code.rfind(')').unwrap_or(code.len());
-            let (mut depth, mut from, mut first) = (0usize, after + 1, true);
-            let cut = |from: usize, to: usize, first: &mut bool, out: &mut Vec<(Kind, bool)>| {
-                if !*first {
-                    rust_attr_item(&code[from..to], raw.get(from..to).unwrap_or(""), out);
-                }
-                *first = false;
-            };
-            for (k, &byte) in b.iter().enumerate().take(inner_end).skip(after + 1) {
-                match byte {
-                    b'(' | b'[' | b'{' => depth += 1,
-                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-                    b',' if depth == 0 => {
-                        cut(from, k, &mut first, out);
-                        from = k + 1;
-                    }
-                    _ => {}
-                }
-            }
-            cut(from, inner_end.max(from), &mut first, out);
-        }
-        _ => {}
-    }
-}
-
-fn rust_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
-    let (from, to) = lx.line_span(line);
-    for at in find_all(lx.text, from, to, "#", false) {
-        if lx.zone(at) != Zone::Code {
-            continue;
-        }
-        let Some((code, raw, _)) = rust_attr_span(lx, at) else {
-            continue;
-        };
-        let mut found = Vec::new();
-        rust_attr_item(&code, &raw, &mut found);
-        let mark: String = raw.split_whitespace().collect();
-        for (kind, with_reason) in found {
-            out.push(Hit {
-                line,
-                kind,
-                with_reason,
-                mark: mark.clone(),
-            });
-        }
-    }
-}
-
-/// Bare Rust `#[allow(...)]` / `#[expect(...)]` attributes that start above `target_line`
-/// (0-based) and span through `target_line` (e.g. after deleting `reason = "..."` from a
-/// multiline attribute).
-pub(super) fn rust_enclosing_bare_allows(lx: &Lexed<'_>, target_line: usize) -> Vec<Hit> {
-    let mut out = Vec::new();
-    let scan_from = target_line.saturating_sub(32);
-    for line in scan_from..target_line {
-        let (from, to) = lx.line_span(line);
-        for at in find_all(lx.text, from, to, "#", false) {
-            if lx.zone(at) != Zone::Code {
-                continue;
-            }
-            let Some((code, raw, end_byte)) = rust_attr_span(lx, at) else {
-                continue;
-            };
-            let end_line = lx.line_of_offset(end_byte.saturating_sub(1));
-            if end_line + 1 < target_line {
-                continue;
-            }
-            let mut found = Vec::new();
-            rust_attr_item(&code, &raw, &mut found);
-            let mark: String = raw.split_whitespace().collect();
-            for (kind, with_reason) in found {
-                if kind == Kind::LintAllow && !with_reason {
-                    out.push(Hit {
-                        line,
-                        kind,
-                        with_reason: false,
-                        mark: mark.clone(),
-                    });
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Test builders whose `.skip` marks a test skipped (Jest, Vitest, Mocha, Playwright, node:test).
 const JS_TEST_ROOTS: [&str; 7] = [
     "it", "test", "describe", "suite", "context", "specify", "bench",
 ];
 /// Jasmine and Jest spell a skipped test with an `x` in front.
 const JS_X_NAMES: [&str; 5] = ["xit", "xdescribe", "xtest", "xspecify", "xcontext"];
+
+fn skip_trivia_back(lx: &Lexed<'_>, mut pos: usize) -> usize {
+    let b = lx.text.as_bytes();
+    while pos > 0 && (b[pos - 1].is_ascii_whitespace() || lx.zone(pos - 1) == Zone::Comment) {
+        pos -= 1;
+    }
+    pos
+}
+
+/// Evaluate a JS/TS member chain starting at byte offset `start`, returning
+/// `(hit_line, mark)` when it is a skipped test call.
+fn js_chain_hit(lx: &Lexed<'_>, start: usize) -> Option<(usize, String)> {
+    let b = lx.text.as_bytes();
+    let mut segments: Vec<(&str, usize)> = Vec::new();
+    let mut end = start;
+    let chain_limit = (start + 256).min(b.len());
+    loop {
+        let seg = ident_at(b, end);
+        if seg.is_empty() {
+            break;
+        }
+        segments.push((
+            std::str::from_utf8(seg).unwrap_or(""),
+            lx.line_of_offset(end),
+        ));
+        end += seg.len();
+        let after_seg = skip_trivia(lx, end);
+        if after_seg < chain_limit
+            && b.get(after_seg) == Some(&b'.')
+            && lx.zone(after_seg) == Zone::Code
+        {
+            let next_seg = skip_trivia(lx, after_seg + 1);
+            if next_seg < chain_limit && lx.zone(next_seg) == Zone::Code {
+                end = next_seg;
+                continue;
+            }
+        }
+        break;
+    }
+    let root = segments.first().map(|(s, _)| *s).unwrap_or("");
+    let skip_pos = segments[1..]
+        .iter()
+        .position(|(s, _)| *s == "skip" || *s == "skipIf")
+        .map(|p| p + 1);
+    let after_chain = skip_trivia(lx, end);
+    let last_seg = segments.last().map(|(s, _)| *s).unwrap_or("");
+    let is_call = after_chain < chain_limit
+        && ((lx.zone(after_chain) == Zone::Code && b.get(after_chain) == Some(&b'('))
+            || (last_seg == "each"
+                && lx.zone(after_chain) == Zone::Str
+                && b.get(after_chain) == Some(&b'`')));
+    let hit = is_call
+        && ((JS_TEST_ROOTS.contains(&root) && skip_pos.is_some())
+            || (root == "this" && segments.len() == 2 && skip_pos.is_some())
+            || JS_X_NAMES.contains(&root));
+    if !hit {
+        return None;
+    }
+    let upto = skip_pos.map(|p| p + 1).unwrap_or(1);
+    let hit_line = skip_pos
+        .map(|p| segments[p].1)
+        .unwrap_or_else(|| segments[0].1);
+    let mark = segments[..upto]
+        .iter()
+        .map(|(s, _)| *s)
+        .collect::<Vec<_>>()
+        .join(".");
+    Some((hit_line, mark))
+}
 
 fn js_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
     let (from, to) = lx.line_span(line);
@@ -216,57 +98,58 @@ fn js_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
         let starts_name = (b[at].is_ascii_alphabetic() || b[at] == b'_' || b[at] == b'$')
             && lx.zone(at) == Zone::Code
             && (at == from || !(is_ident(b[at - 1]) || b[at - 1] == b'.' || b[at - 1] == b'$'));
-        if !starts_name {
-            at += 1;
-            continue;
-        }
-        let mut segments: Vec<&str> = Vec::new();
-        let mut end = at;
-        let chain_limit = (at + 256).min(b.len());
-        loop {
-            let seg = ident_at(b, end);
-            if seg.is_empty() {
-                break;
-            }
-            segments.push(std::str::from_utf8(seg).unwrap_or(""));
-            end += seg.len();
-            let after_seg = skip_trivia(lx, end);
-            if after_seg < chain_limit
-                && b.get(after_seg) == Some(&b'.')
-                && lx.zone(after_seg) == Zone::Code
-            {
-                let next_seg = skip_trivia(lx, after_seg + 1);
-                if next_seg < chain_limit && lx.zone(next_seg) == Zone::Code {
-                    end = next_seg;
-                    continue;
+        if starts_name {
+            if let Some((hit_line, mark)) = js_chain_hit(lx, at) {
+                if hit_line == line {
+                    out.push(Hit {
+                        line,
+                        kind: Kind::TestSkip,
+                        with_reason: false,
+                        mark,
+                    });
                 }
             }
-            break;
+            at = (at + ident_at(b, at).len()).max(at + 1);
+            continue;
         }
-        let root = segments.first().copied().unwrap_or("");
-        let skips = segments[1..].iter().any(|s| *s == "skip" || *s == "skipIf");
-        let after_chain = skip_trivia(lx, end);
-        let call = (after_chain < chain_limit && lx.zone(after_chain) == Zone::Code)
-            .then(|| b.get(after_chain).copied())
-            .flatten();
-        let hit = call == Some(b'(')
-            && ((JS_TEST_ROOTS.contains(&root) && skips)
-                || (root == "this" && segments.len() == 2 && skips)
-                || JS_X_NAMES.contains(&root));
-        if hit {
-            let upto = segments
-                .iter()
-                .position(|s| *s == "skip" || *s == "skipIf")
-                .map(|p| p + 1)
-                .unwrap_or(1);
-            out.push(Hit {
-                line,
-                kind: Kind::TestSkip,
-                with_reason: false,
-                mark: segments[..upto].join("."),
-            });
+        // Continuation line starting a `.skip` / `.skipIf` chain under a root on an earlier line.
+        if b[at] == b'.' && lx.zone(at) == Zone::Code {
+            let prev_end = skip_trivia_back(lx, at);
+            if prev_end > 0 && lx.line_of_offset(prev_end - 1) < line {
+                let mut root_start = prev_end;
+                let floor = at.saturating_sub(256);
+                while root_start > floor {
+                    let mut p = root_start;
+                    while p > floor && is_ident(b[p - 1]) {
+                        p -= 1;
+                    }
+                    if p == root_start {
+                        break;
+                    }
+                    root_start = p;
+                    let before = skip_trivia_back(lx, root_start);
+                    if before > floor && b[before - 1] == b'.' && lx.zone(before - 1) == Zone::Code
+                    {
+                        root_start = skip_trivia_back(lx, before - 1);
+                    } else {
+                        break;
+                    }
+                }
+                if root_start < prev_end && lx.zone(root_start) == Zone::Code {
+                    if let Some((hit_line, mark)) = js_chain_hit(lx, root_start) {
+                        if hit_line == line {
+                            out.push(Hit {
+                                line,
+                                kind: Kind::TestSkip,
+                                with_reason: false,
+                                mark,
+                            });
+                        }
+                    }
+                }
+            }
         }
-        at = (at + ident_at(b, at).len()).max(at + 1);
+        at += 1;
     }
     for needle in ["@ts-ignore", "@ts-expect-error", "eslint-disable"] {
         comment_marker(lx, line, needle, false, out);

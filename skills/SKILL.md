@@ -7,7 +7,7 @@ description: Run Chisel test-impact analysis on any git project — which tests 
 
 The binary is `chisel`, built from `src/` with `cargo build --release`. `chisel-mcp` is the same binary and starts stdio MCP. Oracle JSON is in `tests/fixtures/oracle`. Do not pip-install a package to get this binary.
 
-Storage is the snapshot `.chisel/store`. `chisel migrate` copies test results from an old `chisel.db`. Other commands do not open it.
+Storage is the snapshot `.chisel/store`. Chisel does not open `chisel.db`.
 
 ## Core loop
 
