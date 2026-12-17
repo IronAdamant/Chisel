@@ -216,7 +216,7 @@ fn capture_inner(args: &Args, input: String) -> Option<String> {
         && parsed.passed_packages.is_empty()
     {
         if !args.hook && parsed.zero_tests && !parsed.runners.is_empty() {
-            return Some("chisel: 0 tests executed (denominator honesty violation)".into());
+            return Some("chisel: 0 tests executed".into());
         }
         return None;
     }
@@ -247,8 +247,8 @@ fn unreadable(e: &str) -> String {
 }
 
 /// `chisel capture`. Always 0 in `--hook` and plain text mode; with `--json` (non-hook),
-/// emits structured denominator counts + Contract 1 `tool_ledger` and fails closed (exit 1) when
-/// zero tests executed, skipped tests tripped denominator honesty, or failures occurred.
+/// emits structured test counts + 5-state `tool_ledger` and fails closed (exit 1) when
+/// zero tests executed, failures occurred, or (with `--strict-skips`) tests were skipped.
 pub fn capture_cmd(args: &Args) -> i32 {
     // Reading stdin waits for the test run that is piping into it; time only Chisel's work.
     let mut input = String::new();

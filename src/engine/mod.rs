@@ -523,7 +523,7 @@ impl Engine {
         format!("{}{tool}", tool_prefix())
     }
 
-    /// Evaluate and persist an optional PA-02 #103 monotonic legacy warning burn-down ceiling.
+    /// Evaluate and persist an optional monotonic warning burn-down ceiling.
     /// Initializes if absent, ratchets strictly downward when observed < ceiling, holds when
     /// equal, and fails closed without raising the ceiling when observed > ceiling.
     pub fn check_warning_ceiling(

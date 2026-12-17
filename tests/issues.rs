@@ -396,9 +396,22 @@ fn the_hook_is_silent_fast_and_always_exits_zero() {
     eprintln!(
         "capture timings: non-test {skip:?}, passing run {pass:?}, whole process {process:?}"
     );
-    let budget = if cfg!(debug_assertions) { 400 } else { 100 };
+    // Windows spawns `git.exe` multiple times inside `worktree_tree()` (~100 ms per process
+    // even in release builds); keep tight budgets on Unix and realistic spawn headroom on Windows.
+    let budget = if cfg!(windows) {
+        if cfg!(debug_assertions) {
+            5000
+        } else {
+            2000
+        }
+    } else if cfg!(debug_assertions) {
+        400
+    } else {
+        100
+    };
+    let skip_budget = if cfg!(windows) { 100 } else { 20 };
     assert!(
-        skip < Duration::from_millis(20),
+        skip < Duration::from_millis(skip_budget),
         "non-test command took {skip:?}"
     );
     assert!(

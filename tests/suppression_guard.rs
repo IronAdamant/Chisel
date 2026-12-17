@@ -6,8 +6,9 @@ use chisel::json::{self, Value};
 use chisel::suppress::{scan_diff, Finding, Scan};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -502,4 +503,248 @@ pub fn q1(regions: &[usize], zs: &[usize], t: &[bool], from: usize, inside: usiz
         Some(0),
         "main's map must follow HEAD even after worktree read calls: {fresh_ready:?}"
     );
+}
+
+#[test]
+fn p1_evasion_and_false_positive_regressions() {
+    // 1. Whitespace/newlines/comments between `#` and `[` in Rust attributes.
+    let split_attr =
+        "#[test]\n#\n[ignore]\nfn a() {}\n#/* comment */[allow(dead_code)]\nfn b() {}\n";
+    let scan = scan_new_file("tests/split.rs", split_attr);
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(2, "test_skip"), (5, "lint_allow")],
+        "{:?}",
+        scan.suppressions
+    );
+
+    // 2. Quoted text inside a comment before an empty reason must NOT count as a reason.
+    let fake_reason = "#[allow(dead_code, reason = /* \"fake\" */ \"\")]\nfn c() {}\n";
+    let scan = scan_new_file("src/fake.rs", fake_reason);
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(1, "lint_allow")],
+        "{:?}",
+        scan.suppressions
+    );
+    assert!(
+        scan.allows_with_reason.is_empty(),
+        "{:?}",
+        scan.allows_with_reason
+    );
+
+    // 3. Go raw backtick string containing `\` does NOT escape the closing backtick.
+    let go_raw = "package p\nimport \"testing\"\nfunc TestRaw(t *testing.T) {\n\t_ = `\\`\n\tt.Skip(\"later\")\n\tx := 1 //nolint:all\n\t_ = x // gitleaks:allow\n}\n";
+    let scan = scan_new_file("raw_test.go", go_raw);
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![
+            (5, "test_skip"),
+            (6, "lint_comment"),
+            (7, "secret_scan_allow"),
+        ],
+        "{:?}",
+        scan.suppressions
+    );
+
+    // 4. Deleting `reason = "..."` from an existing multiline `#[allow(...)]` is caught.
+    let new_file = "#[allow(\n    dead_code,\n)]\nfn kept() {}\n";
+    let diff = section("FILE src/attr.rs\n@@ -3 +2,0 @@\n-    reason = \"valid reason\"\n");
+    let scan = scan_diff(&diff, &[], &|_| Some(new_file.to_string()));
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(1, "lint_allow")],
+        "{:?}",
+        scan.suppressions
+    );
+
+    // 5. Python `# ruff: noqa` / `# flake8: noqa` caught; prose comments ignored.
+    let py = "\
+x = 1  # ruff: noqa: F401
+y = 2  # flake8: noqa
+# Never use type: ignore in this module
+# Do not add noqa here
+z = 3  # type: ignore[assignment]
+";
+    let scan = scan_new_file("src/p.py", py);
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![
+            (1, "lint_comment"),
+            (2, "lint_comment"),
+            (5, "lint_comment")
+        ],
+        "{:?}",
+        scan.suppressions
+    );
+
+    // 6. JS spaced/multiline `.skip(` caught; property access without call ignored.
+    let js = "\
+if (test.skip) return context.skip;
+it . skip('spaced', () => {});
+it
+  .skip('multiline', () => {});
+";
+    let scan = scan_new_file("a.test.ts", js);
+    assert_eq!(
+        kinds(&scan.suppressions),
+        vec![(2, "test_skip"), (3, "test_skip")],
+        "{:?}",
+        scan.suppressions
+    );
+}
+
+#[test]
+fn p1_mcp_worktree_bounded_refresh_serves_old_map_not_no_data() {
+    let dir = scratch("mcp-wt");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("tests")).unwrap();
+    fs::write(dir.join(".gitignore"), ".chisel/\n").unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.rs"), "pub fn val() -> i32 { 1 }\n").unwrap();
+    fs::write(
+        dir.join("tests/t.rs"),
+        "#[test]\nfn checks_val() { assert_eq!(demo::val(), 1); }\n",
+    )
+    .unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "init"]);
+    chisel_json(&dir, &["analyze"]);
+
+    // Move main forward by 1 commit so main's snapshot is behind.
+    fs::write(dir.join("src/lib.rs"), "pub fn val() -> i32 { 2 }\n").unwrap();
+    git(&dir, &["commit", "-qam", "main moves"]);
+
+    // Create a fresh linked worktree with an edit.
+    let wt = scratch("mcp-wt-lane").join("lane");
+    git(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "lane",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    fs::write(dir.join("src/lib.rs"), "pub fn val() -> i32 { 2 }\n").unwrap();
+    fs::write(wt.join("src/lib.rs"), "pub fn val() -> i32 { 3 }\n").unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chisel"))
+        .arg("serve-mcp")
+        .current_dir(&dir)
+        .env("CHISEL_MCP_WAIT_SECS", "0")
+        .env("CHISEL_JOB_PACE_MS", "1500")
+        .env_remove("CHISEL_PROJECT_DIR")
+        .env_remove("CHISEL_STORAGE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+
+    let mut call = |id: i64, name: &str, args: &str| -> (bool, Value) {
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+        let reply = loop {
+            let mut line = String::new();
+            assert!(out.read_line(&mut line).unwrap() > 0, "server closed");
+            let msg = json::parse(line.trim()).unwrap();
+            if msg.get("id").and_then(|v| v.as_i64()) == Some(id) {
+                break msg.get("result").cloned().unwrap_or(msg);
+            }
+        };
+        let is_err = reply
+            .get("isError")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let text = reply
+            .get("content")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("{}");
+        let body = json::parse(text).unwrap();
+        let res = body.get("result").cloned().unwrap_or(body);
+        (is_err, res)
+    };
+
+    let wt_arg = wt.to_string_lossy().replace('\\', "\\\\");
+    let (is_err, first) = call(
+        1,
+        "diff_impact",
+        &format!(r#"{{"worktree_root":"{wt_arg}"}}"#),
+    );
+    assert!(!is_err, "must not return isError/no_data: {first:?}");
+    assert_ne!(
+        first.get("status").and_then(|v| v.as_str()),
+        Some("no_data"),
+        "{first:?}"
+    );
+    assert!(
+        first
+            .get("behind_commits")
+            .and_then(|v| v.as_i64())
+            .is_some_and(|n| n >= 1),
+        "{first:?}"
+    );
+    assert!(
+        first.get("analysed_at").and_then(|v| v.as_str()).is_some(),
+        "{first:?}"
+    );
+    let job_id = first
+        .get("auto_update_job_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(!job_id.is_empty(), "expected auto_update_job_id: {first:?}");
+
+    let (_, done) = call(
+        2,
+        "job_status",
+        &format!(r#"{{"job_id":"{job_id}","waitSeconds":120}}"#),
+    );
+    assert_eq!(
+        done.get("status").and_then(|v| v.as_str()),
+        Some("completed"),
+        "{done:?}"
+    );
+
+    let (is_err2, second) = call(
+        3,
+        "diff_impact",
+        &format!(r#"{{"worktree_root":"{wt_arg}"}}"#),
+    );
+    assert!(!is_err2, "{second:?}");
+    assert!(
+        second.get("map_age").is_none() && second.get("behind_commits").is_none(),
+        "after job completes, overlay refreshes cleanly: {second:?}"
+    );
+    let items = second
+        .get("items")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&[]);
+    assert!(
+        items
+            .iter()
+            .any(|r| r.get("test_id").and_then(|v| v.as_str()) == Some("tests/t.rs:checks_val")),
+        "{second:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
 }

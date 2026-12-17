@@ -38,7 +38,7 @@ impl ToolStatus {
     }
 }
 
-/// One Contract 1 `tool_ledger` entry with single-line length-bounded fields.
+/// One `tool_ledger` entry with single-line length-bounded fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolLedgerEntry {
     pub tool: String,

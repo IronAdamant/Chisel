@@ -790,3 +790,58 @@ fn polyglot_cross_file_transitive_callers_python_ts_go() {
     assert!(out.contains("TestCompute"), "{out}");
     assert!(!out.contains("TestLocal"), "{out}");
 }
+
+#[test]
+fn p1_jest_verbose_dedup_vitest_skipped_names_and_plain_zero_test_message() {
+    // Jest verbose text must not double-count summary + `○ skipped` line.
+    let jest_verbose = "\
+PASS src/a.test.ts
+  suite
+    ✓ works (2 ms)
+    ○ skipped flaky_one
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 1 passed, 2 total
+";
+    let pj = parse_test_output(jest_verbose, None);
+    assert_eq!(pj.passed, 1, "{pj:?}");
+    assert_eq!(pj.skipped, 1, "must not double-count Jest skipped: {pj:?}");
+    assert_eq!(pj.skipped_tests, vec!["flaky_one".to_string()], "{pj:?}");
+
+    // Vitest must populate `skipped_tests` from `↓ <name>` without double-counting.
+    let vitest_out = "\
+ ✓ src/a.test.ts (2 tests | 1 skipped) 3ms
+   ✓ adds
+   ↓ skipped_one
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 skipped (2)
+";
+    let pv = parse_test_output(vitest_out, None);
+    assert_eq!(pv.passed, 1, "{pv:?}");
+    assert_eq!(pv.skipped, 1, "{pv:?}");
+    assert_eq!(pv.skipped_tests, vec!["skipped_one".to_string()], "{pv:?}");
+
+    // Plain `chisel capture` on 0-test output must use plain words (no private jargon).
+    let dir = scratch("plain-zero");
+    write_files(
+        &dir,
+        &[
+            (".gitignore", ".chisel/\n"),
+            ("src/lib.rs", "pub fn f() -> i32 { 1 }\n"),
+        ],
+    );
+    init_git(&dir);
+    assert_eq!(chisel_run(&dir, &["analyze", "--json"], "").0, 0);
+    let (code, out, _) = chisel_run(
+        &dir,
+        &["capture", "--command", "cargo test"],
+        "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored\n",
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("chisel: 0 tests executed"), "{out}");
+    assert!(
+        !out.to_ascii_lowercase().contains("denominator honesty"),
+        "forbidden jargon in capture output: {out}"
+    );
+}

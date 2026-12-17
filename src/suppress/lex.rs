@@ -12,8 +12,10 @@ pub(super) enum Zone {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Syntax {
     Rust,
-    /// `//`, `/* */`, quotes and backticks: JS, TS, Go, Java, Kotlin, C, C++ and the like.
+    /// `//`, `/* */`, quotes and backtick template literals: JS, TS, Java, Kotlin, C, C++, etc.
     CLike,
+    /// Like `CLike`, except backtick strings are raw (backslashes do not escape `` ` ``).
+    Go,
     Python,
     /// `#` comments: shell, YAML, TOML, Makefile, Ruby.
     Hash,
@@ -51,7 +53,7 @@ pub(super) fn classify(path: &str) -> (Syntax, Family) {
         "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
             return (Syntax::CLike, Family::Js)
         }
-        "go" => return (Syntax::CLike, Family::Go),
+        "go" => return (Syntax::Go, Family::Go),
         "java" | "kt" | "kts" | "scala" | "groovy" => return (Syntax::CLike, Family::Jvm),
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "m" | "mm" => {
             return (Syntax::CLike, Family::C)
@@ -113,6 +115,16 @@ fn quoted_end(b: &[u8], open: usize, quote: u8, one_line: bool) -> usize {
         }
     }
     b.len()
+}
+
+/// The index past a Go raw string literal starting at the opening backtick `open`.
+/// Backslashes have no special meaning inside Go raw strings.
+fn raw_backtick_end(b: &[u8], open: usize) -> usize {
+    b[open + 1..]
+        .iter()
+        .position(|c| *c == b'`')
+        .map(|p| open + 1 + p + 1)
+        .unwrap_or(b.len())
 }
 
 /// The index past a run that starts at `open` and ends with the three bytes `quote`.
@@ -192,7 +204,7 @@ fn zones(text: &str, syntax: Syntax) -> Vec<Zone> {
         let next = b.get(i + 1).copied();
         let end = match (syntax, b[i]) {
             (Syntax::Plain, _) => break,
-            (Syntax::Rust | Syntax::CLike, b'/') if next == Some(b'/') => {
+            (Syntax::Rust | Syntax::CLike | Syntax::Go, b'/') if next == Some(b'/') => {
                 let end = line_end(b, i);
                 fill(i, end, Zone::Comment);
                 end
@@ -213,7 +225,7 @@ fn zones(text: &str, syntax: Syntax) -> Vec<Zone> {
                 fill(i, j, Zone::Comment);
                 j
             }
-            (Syntax::CLike, b'/') if next == Some(b'*') => {
+            (Syntax::CLike | Syntax::Go, b'/') if next == Some(b'*') => {
                 let end = text[i + 2..].find("*/").map(|p| i + 2 + p + 2).unwrap_or(n);
                 fill(i, end, Zone::Comment);
                 end
@@ -246,13 +258,18 @@ fn zones(text: &str, syntax: Syntax) -> Vec<Zone> {
                 fill(i, end, Zone::Str);
                 end
             }
-            (Syntax::CLike | Syntax::Python | Syntax::Hash, q @ (b'"' | b'\'')) => {
+            (Syntax::CLike | Syntax::Go | Syntax::Python | Syntax::Hash, q @ (b'"' | b'\'')) => {
                 let end = quoted_end(b, i, q, true);
                 fill(i, end, Zone::Str);
                 end
             }
             (Syntax::CLike, b'`') => {
                 let end = quoted_end(b, i, b'`', false);
+                fill(i, end, Zone::Str);
+                end
+            }
+            (Syntax::Go, b'`') => {
+                let end = raw_backtick_end(b, i);
                 fill(i, end, Zone::Str);
                 end
             }
@@ -318,6 +335,23 @@ impl<'a> Lexed<'a> {
     pub(super) fn zone(&self, at: usize) -> Zone {
         self.zones.get(at).copied().unwrap_or(Zone::Code)
     }
+
+    /// 0-based line index containing byte offset `at`.
+    pub(super) fn line_of_offset(&self, at: usize) -> usize {
+        match self.starts.binary_search(&at) {
+            Ok(i) => i,
+            Err(i) => i.saturating_sub(1),
+        }
+    }
+}
+
+/// Advance past ASCII whitespace and comment zones starting at `at`.
+pub(super) fn skip_trivia(lx: &Lexed<'_>, mut at: usize) -> usize {
+    let b = lx.text.as_bytes();
+    while at < b.len() && (b[at].is_ascii_whitespace() || lx.zone(at) == Zone::Comment) {
+        at += 1;
+    }
+    at
 }
 
 /// Offsets of `needle` in `hay[from..to]` (ASCII case ignored when `any_case`).
@@ -343,13 +377,6 @@ pub(super) fn find_all(
         }
     }
     out
-}
-
-pub(super) fn skip_blank(b: &[u8], mut at: usize) -> usize {
-    while b.get(at).is_some_and(|c| *c == b' ' || *c == b'\t') {
-        at += 1;
-    }
-    at
 }
 
 pub(super) fn skip_ws(b: &[u8], mut at: usize) -> usize {

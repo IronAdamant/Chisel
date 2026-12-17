@@ -17,7 +17,7 @@ mod lang;
 mod lex;
 
 use crate::json::Value;
-use lang::{line_hits, Hit};
+use lang::{line_hits, rust_enclosing_bare_allows, Hit};
 use lex::{classify, Family, Lexed, Syntax};
 use std::collections::BTreeMap;
 
@@ -82,6 +82,7 @@ pub struct Scan {
 /// 1-based line number (in the old file, in the new file).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Hunk {
+    pub new_start: usize,
     pub removed: Vec<(usize, String)>,
     pub added: Vec<(usize, String)>,
 }
@@ -110,7 +111,11 @@ pub fn hunks_of_section(section: &str) -> Vec<Hunk> {
                 .and_then(|p| p.strip_prefix('+'))
                 .map(first_number)
                 .unwrap_or(1);
-            out.push(Hunk::default());
+            out.push(Hunk {
+                new_start: new_line.max(1),
+                removed: Vec::new(),
+                added: Vec::new(),
+            });
             continue;
         }
         if line.starts_with("+++ ") || line.starts_with("--- ") || line.starts_with("diff --git ") {
@@ -209,9 +214,12 @@ pub fn scan_diff(
             continue;
         }
         let hunks = hunks_of_section(section);
-        let wanted = hunks
-            .iter()
-            .any(|h| h.added.iter().chain(&h.removed).any(|(_, t)| could_mark(t)));
+        let wanted = hunks.iter().any(|h| {
+            h.added
+                .iter()
+                .chain(&h.removed)
+                .any(|(_, t)| could_mark(t) || (family == Family::Rust && t.contains("reason")))
+        });
         if !wanted {
             continue;
         }
@@ -258,6 +266,19 @@ pub fn scan_diff(
                         hunk.removed[i].1.trim().to_string(),
                         applies_to.to_string(),
                     ));
+                }
+            }
+            // If a hunk removed or changed a `reason = "..."` line inside an existing multiline
+            // Rust `#[allow(...)]`/`#[expect(...)]` attribute starting above the hunk, report the
+            // attribute as a newly bare suppression when it no longer carries a reason.
+            if family == Family::Rust && hunk.removed.iter().any(|(_, t)| t.contains("reason")) {
+                if let Some(lx) = &lexed {
+                    let target_line = hunk.new_start.saturating_sub(1);
+                    for hit in rust_enclosing_bare_allows(lx, target_line) {
+                        let attr_line_no = hit.line + 1;
+                        let attr_text = lx.line(hit.line).to_string();
+                        added.push((file.clone(), attr_line_no, attr_text, hit, None));
+                    }
                 }
             }
         }

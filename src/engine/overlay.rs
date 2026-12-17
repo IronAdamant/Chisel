@@ -314,7 +314,15 @@ impl Engine {
         let skip_overlay_refresh =
             main_job.is_some() && !fresh && !matches!(name, "analyze" | "update");
         let refreshed = if skip_overlay_refresh {
-            Ok(Value::object(vec![]))
+            // Persist the cloned base snapshot so read tools that call `self.store.reload()`
+            // (such as `diff_impact`) answer from main's old map instead of seeing `no_data`.
+            // Drop BASE_FILE so the next call re-checks whether main's catch-up job finished.
+            let _ = fs::remove_file(dir.join(BASE_FILE));
+            overlay
+                .store
+                .save()
+                .map_err(String::from)
+                .map(|()| Value::object(vec![]))
         } else {
             let mut r = overlay.update_whole();
             overlay.known_same.clear();

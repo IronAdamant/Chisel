@@ -811,6 +811,7 @@ fn js_location(block: &[&str], project: Option<&Path>) -> String {
 fn jest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
     out.runners.push("jest");
     let mut file: Option<String> = None;
+    let (mut sum_skipped, mut line_skipped) = (0u64, 0u64);
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
@@ -828,13 +829,13 @@ fn jest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
             out.complete = true;
             out.passed += count_before(t, "passed").unwrap_or(0);
             out.failed += count_before(t, "failed").unwrap_or(0);
-            out.skipped += count_before(t, "skipped").unwrap_or(0)
+            sum_skipped += count_before(t, "skipped").unwrap_or(0)
                 + count_before(t, "pending").unwrap_or(0)
                 + count_before(t, "todo").unwrap_or(0);
         } else if t.contains("No tests found") {
             out.complete = true;
         } else if let Some(rest) = t.strip_prefix("○ skipped ") {
-            out.skipped += 1;
+            line_skipped += 1;
             let name = strip_duration(rest);
             if !name.is_empty() {
                 out.skipped_tests.push(name);
@@ -908,6 +909,7 @@ fn jest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
         }
         i += 1;
     }
+    out.skipped += sum_skipped.max(line_skipped);
 }
 
 fn strip_duration(s: &str) -> String {
@@ -1014,6 +1016,7 @@ fn jest_json(text: &str, project: Option<&Path>, out: &mut Parsed) {
 
 fn vitest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
     out.runners.push("vitest");
+    let (mut sum_skipped, mut line_skipped) = (0u64, 0u64);
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim();
@@ -1022,8 +1025,28 @@ fn vitest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
         } else if t.starts_with("Tests ") {
             out.passed += count_before(t, "passed").unwrap_or(0);
             out.failed += count_before(t, "failed").unwrap_or(0);
-            out.skipped +=
+            sum_skipped +=
                 count_before(t, "skipped").unwrap_or(0) + count_before(t, "todo").unwrap_or(0);
+        } else if let Some(rest) = t
+            .strip_prefix("↓ ")
+            .or_else(|| t.strip_prefix("○ skipped "))
+        {
+            // Skip file-level summary lines like `↓ a.test.ts (2 tests | 1 skipped)` while
+            // recording individual skipped test names.
+            let is_file_summary = rest.split_once(" (").is_some_and(|(path, tail)| {
+                path.contains('.') && !path.contains(' ') && tail.contains("test")
+            });
+            if !is_file_summary {
+                line_skipped += 1;
+                let name = strip_duration(rest)
+                    .trim_end_matches("[skipped]")
+                    .trim_end_matches("(skipped)")
+                    .trim()
+                    .to_string();
+                if !name.is_empty() {
+                    out.skipped_tests.push(name);
+                }
+            }
         } else if let Some(rest) = t.strip_prefix("✓ ") {
             if let Some((path, _)) = rest.split_once(" (") {
                 if path.contains('.') && !path.contains(' ') {
@@ -1060,6 +1083,7 @@ fn vitest(lines: &[&str], project: Option<&Path>, out: &mut Parsed) {
         }
         i += 1;
     }
+    out.skipped += sum_skipped.max(line_skipped);
 }
 
 fn go(lines: &[&str], out: &mut Parsed) {
