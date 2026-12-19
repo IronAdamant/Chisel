@@ -263,6 +263,27 @@ pub fn parse_jest_json(text: &str, project: Option<&Path>) -> Vec<(String, bool)
     out
 }
 
+fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
+    if let Ok(real) = path.canonicalize() {
+        return Some(real);
+    }
+    let mut tail = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        let name = cur.file_name()?;
+        tail.push(name.to_os_string());
+        if let Ok(real_parent) = parent.canonicalize() {
+            let mut out = real_parent;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        cur = parent;
+    }
+    None
+}
+
 fn relativize(name: &str, project: Option<&Path>) -> String {
     let name = name.replace('\\', "/");
     let Some(project) = project else { return name };
@@ -271,8 +292,15 @@ fn relativize(name: &str, project: Option<&Path>) -> String {
         return rel.to_string_lossy().replace('\\', "/");
     }
     if let Ok(root) = project.canonicalize() {
-        if let Ok(rel) = PathBuf::from(&name).strip_prefix(&root) {
+        if let Ok(rel) = path.strip_prefix(&root) {
             return rel.to_string_lossy().replace('\\', "/");
+        }
+        if path.is_absolute() {
+            if let Some(real_path) = canonicalize_best_effort(&path) {
+                if let Ok(rel) = real_path.strip_prefix(&root) {
+                    return rel.to_string_lossy().replace('\\', "/");
+                }
+            }
         }
     }
     name
@@ -327,4 +355,36 @@ fn trim_progress<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
         }
     }
     tokens
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn relativize_strips_symlinked_project_path_for_existing_and_missing_files() {
+        let base =
+            std::env::temp_dir().join(format!("chisel-relativize-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real_proj = base.join("real");
+        std::fs::create_dir_all(real_proj.join("tests")).unwrap();
+        let existing = real_proj.join("tests/a.test.ts");
+        std::fs::write(&existing, "").unwrap();
+        let link_proj = base.join("link");
+        std::os::unix::fs::symlink(&real_proj, &link_proj).unwrap();
+
+        let canonical_proj = real_proj.canonicalize().unwrap();
+        let via_link_existing = link_proj.join("tests/a.test.ts");
+        assert_eq!(
+            relativize(via_link_existing.to_str().unwrap(), Some(&canonical_proj)),
+            "tests/a.test.ts"
+        );
+        let via_link_missing = link_proj.join("tests/missing.test.ts");
+        assert_eq!(
+            relativize(via_link_missing.to_str().unwrap(), Some(&canonical_proj)),
+            "tests/missing.test.ts"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
