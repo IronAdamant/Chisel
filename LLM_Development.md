@@ -4,6 +4,83 @@ Chronological record of development activity on the Chisel project.
 
 ---
 
+## 2026-12-26 -- 0.29.0 Velum v0.3.6 Core Subset Sync
+- Synced embedded `src/velum/git_config.rs` (`d89ff66a293a9e75d1485fb6e32b1f891cdcfdd15b2ac82d3b8eff980af3d832`, 431 exec LOC) verbatim from verified `Velum 0.3.6` (full release stamp `b69971e0c5502ac9048d9025aab92a94e30da5690e5231939d9045734ce78e6d`, only `git_config.rs` changed vs `0.3.5`): picks up `MR2-S-15` UTF-8 BOM stripping, bare boolean `[core] autocrlf` & `[extensions] worktreeConfig` handling, main-worktree `.git/config.worktree` lookup, and pre-canonicalization component-wise symlink/reparse checks.
+- Updated pinned hash and release references in `tests/velum_copy.rs`, `src/velum/mod.rs`, `src/lib.rs`, `COMPLETE_PROJECT_DOCUMENTATION.md`, and `wiki-local/` (`index.md`, `versions/v0.29.0-velum-0.3.6.md`).
+- Verified `velum embed-check src/velum` (`OK (release=0.3.6 kind=subset files=10 stamp=b955977595059aa76cc4aabb2649dc7912bb663a1cbf34d569d543489b6b382e)`), `0` byte mismatches vs `Velum/src/velum_core/`, `Cargo.lock`=1 pkg, `cargo fmt --check`, `cargo clippy --locked --all-targets -j 2 -- -D warnings`, `cargo test --locked -j 2 -- --test-threads=4` (**310 passed, 0 failed, 1 ignored**), and release install SHA-256 parity (`chisel.exe` `53DE328B3802BFCB23A80D0FD4C0A4DC62A8F5C16E67F04031E7DC8C28B5A805`, `chisel-mcp.exe` `030CFC3C38472278A333D4CE1B20EC5877F58B99C1A9DDC471B4753B647D2F22`).
+
+---
+
+## 2026-12-25 -- 0.29.0 Velum v0.3.5 Core Subset Sync
+- Synced embedded `src/velum/` subset (`compact.rs`, `crypto.rs`, `git_config.rs` [new], `git_union.rs`, `health.rs`, `json.rs`, `json_parse.rs`, `root.rs`, `stamp.rs`; custom subset `mod.rs` declaring `pub mod git_config;`) verbatim from verified `Velum 0.3.5` (full release stamp `07557f3db76bd8a1350d23b5189cfbb3136a6f2e07a838efa382ddf31ba08db1`): picks up `C2-E2E-1` pure-Rust local-first `core.autocrlf` lookup with symlink/reparse-safe Git-for-Windows `etc/gitconfig` fallback in `git_config.rs` + `git_union.rs`.
+- Updated pinned hashes and release comments in `tests/velum_copy.rs`, `src/velum/mod.rs`, `src/lib.rs`, `COMPLETE_PROJECT_DOCUMENTATION.md`, and `wiki-local/` (`index.md`, `versions/v0.29.0-velum-0.3.5.md`).
+- Verified `velum embed-check src/velum` (`OK (release=0.3.5 kind=subset files=10 stamp=216dbe3d11c7c558c205f2bf21d0a59792737be189063b1f208b272d136e9759)`), `cargo fmt --check`, `cargo clippy --locked --all-targets -j 2 -- -D warnings`, `cargo test --locked -j 2 -- --test-threads=4` (**307 passed, 0 failed, 1 ignored**), and release install SHA-256 parity (`chisel.exe` `2055FB593ADA5843C444E8903F5E197B59C430C21A74E6D7DDBE784B4604E1BE`, `chisel-mcp.exe` `58E31CDFE9AD19C17C78D5EC910201C9B77A73671F0DBA4C9FC091831A4456CA`).
+
+---
+
+## 2026-12-25 -- 0.29.0 Combined Suite #2 Remediation (`C2-E2E-1`, `C2-E2E-4`, `C2-CB-7`)
+- Closed all three Chisel-owned Combined Suite #2 defects while leaving `src/velum/` verbatim at `0.3.4`, keeping `Cargo.lock` at 1 package, `0` TODOs, and all non-legacy `.rs` files `<500` executable LOC:
+  - `C2-E2E-1` [P0] (`src/git_config.rs`, `src/git.rs`, `src/cli.rs`, `src/corpus_guard.rs`, `src/engine/overlay.rs`, `src/engine/query.rs`): Added pure-Rust Git INI `[core] autocrlf` parser and symlink/reparse-safe `<GitInstallDir>/etc/gitconfig` reader. On Windows when `GIT_CONFIG_NOSYSTEM=1` is set and the repository's local `.git/config` (resolving linked worktree `.git` file `gitdir:` + `commondir` and `config.worktree`) does not explicitly set `autocrlf`, Chisel passes `-c core.autocrlf=<val>` alongside `-c core.fsmonitor=false`, ensuring `chisel runner-gate` and `chisel verify-citation` emit exact `HEAD^{tree}` on standard Git-for-Windows CRLF checkouts while still honoring local `core.autocrlf=false` overrides.
+  - `C2-E2E-4` [P2] (`src/risk_tier.rs`, `tests/risk_tier_and_gates.rs`): Aligned `critic_blocking_scope` keys with `Mem-Harness/crates/mh-core/src/contract.rs` (`enforce_full_sanitizer_matrix`, `enforce_adversarial_gate_redteam`, `enforce_zero_silent_p2`, `max_remediation_cycles`) and added full `RiskTier::R3` support (`RiskTier::parse`, `tier >= RiskTier::R2` oracle rules, and non-downgrading `apply_limes_signal`).
+  - `C2-CB-7` [P2] (`src/mcp.rs`): Rejected non-primitive JSON-RPC `id` values (objects such as `{"obj":1}`, arrays, booleans) with `-32600 Invalid Request` and `"id": null` before dispatching any method.
+- Added regression suite `tests/c2_regressions.rs` and wiki version log `wiki-local/versions/v0.29.0-c2-fixes.md`.
+
+---
+
+## 2026-12-25 -- 0.29.0 Velum v0.3.4 Core Subset Sync
+- Synced embedded `src/velum/` subset (`compact.rs`, `crypto.rs`, `git_union.rs`, `health.rs`, `json.rs`, `json_parse.rs`, `root.rs`, `stamp.rs`; custom subset `mod.rs` preserved) verbatim from verified `Velum 0.3.4` (`compact.rs` recursive proportional compaction `C1-E2E-1`; `git_union.rs` case-insensitive `GIT_*` scrub + trusted OS `git` + `-c core.fsmonitor=false` `C1-RT-4`; `root.rs` OS system-root/drive-relative refusal & UTF-8 boundary fix `C1-RT-14`/`C1-CB-2`), updated `tests/velum_copy.rs` pinned hashes, refreshed `COMPLETE_PROJECT_DOCUMENTATION.md` and `wiki-local/`, and verified `velum embed-check src/velum` (`OK (release=0.3.4 kind=subset files=9 stamp=b72acc660bada776f78f6cf634999f74d88e926a05019071fde055b26900222a)`).
+
+---
+
+## 2026-12-25 -- 0.29.0 Combined Suite #1 Remediation (`C1-RT-7`, `C1-RT-4`)
+- Fixed both Chisel-owned Combined Suite #1 P0 defects while leaving `src/velum/` untouched at `0.3.3`, keeping `Cargo.lock` at 1 pkg, and keeping all new/non-legacy modified `.rs` files `<500` exec LOC:
+  - `C1-RT-7` [P0]: Hardened `src/engine/mod.rs` (`walk_code`, `parse_shard_spec`), `src/engine/analyze.rs` (`scan_code_files`), `src/git.rs` (`ls_code_candidates`, `untracked`), `src/fswatch.rs`, `src/engine/rust_tests.rs`, `src/engine/overlay.rs`, and `src/engine/query.rs` to reject symlinks and Windows NTFS directory junctions/reparse points (`os_trust::is_symlink_or_reparse` via `fs::symlink_metadata`) on every directory/file visited and enforce canonical containment inside canonical `project_root`.
+  - `C1-RT-4` [P0]: Added `os_trust::trusted_git_executable` (fixed OS `git.exe` paths first, safe absolute non-CWD/non-temp `PATH` fallback strictly matching `git.exe` on Windows / `git` on Unix, never `.cmd`/`.bat`), case-insensitive `GIT_*` env scrubbing + `GIT_CONFIG_NOSYSTEM=1` + `GIT_CONFIG_GLOBAL=NUL`/`/dev/null` + `-c core.fsmonitor=false` in `git::safe_git_command` and `corpus_guard::collect_git_union_checked`, and migrated all Chisel git/denominator spawners (`runner_gate.rs`, `suppress/corpus.rs`, `cli.rs`, `cli_gates.rs`, `engine/overlay.rs`, `engine/query.rs`, `corpus_guard.rs`, `git.rs`).
+- Added regression suite `tests/c1_regressions.rs` and wiki log `wiki-local/versions/v0.29.0-c1-fixes.md`.
+
+---
+
+## 2026-12-25 -- 0.29.0 Velum v0.3.3 Core Subset Sync
+- Synced embedded `src/velum/` subset (`compact.rs`, `crypto.rs`, `git_union.rs`, `health.rs`, `json.rs`, `json_parse.rs`, `root.rs`, `stamp.rs`) verbatim from verified `Velum 0.3.3` (`git_union.rs` in-repo dir-junction ancestor + staged `120000` symlink guard; `root.rs` `pub fn is_windows_device_path` `VL-P2-2`), updated `tests/velum_copy.rs` pinned hashes, and verified `velum embed-check src/velum`.
+
+---
+
+## 2026-12-25 -- 0.29.0 Pass #2 Adversarial QA Remediation (`CH-P2-1`..`CH-P2-16`)
+- Closed all 16 Pass #2 Adversarial QA defects (7 P0, 6 P1, 3 P2) while keeping `src/velum/` untouched (`velum embed-check src/velum` OK `0.3.2`), pure-`std` zero external dependencies (`Cargo.lock`=1 pkg), and `<500` exec LOC on all new and `<500`-tier modified modules:
+  - `CH-P2-1` [P0]: Enforced ancestor + leaf `os_trust::is_symlink_or_reparse` BEFORE base canonicalization in `src/allowlist_sig.rs` (`resolve_contained_receipt_write`, `resolve_contained_read`, `reject_reparse_storage_dir`), `src/citation.rs` (`finalize_receipt` default + explicit paths), `src/store.rs` (`Store::open`), and `src/ready.rs`.
+  - `CH-P2-2` [P0]: Hardened `src/runner_gate_rules.rs` to scan root `.cmd`/`.bat` runners, preserve whitespace word boundaries for `set`/`export`/`local`/`env`/`setx`/`?=` assignments, detect PowerShell `Set-Item Env:` / `[Environment]::SetEnvironmentVariable`, and flag Python/PowerShell/Node shadow-copy patch sinks.
+  - `CH-P2-3` & `CH-P2-8` [P0/P1]: Added `src/corpus_guard.rs` and `git::strip_git_override_envs` (removing `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, etc.) to block staged/corpus symlinks, Windows NTFS directory junctions on any ancestor, and git index mode `120000` entries across `runner-gate --staged|--corpus` and `suppress-scan --corpus`.
+  - `CH-P2-4` [P0]: Extracted `src/syntax_lex.rs` from `src/syntax.rs`, fixing Rust escaped char literals (`'\''|'"'`), JS/TS regex literals (``/`/``), and C++14 digit separators (`1'000`, `0xFF'FF`).
+  - `CH-P2-5` [P0]: Extended `src/suppress/rust.rs` and added `src/suppress/rust_macro.rs` for `r#` raw-ident attributes (`#[r#ignore]`, `#[r#allow]`, `#[r#cfg_attr]`), always-false `#[cfg(...)]` predicates (`any()`, `false`, `not(all())`) on tests and enclosing `mod`s, and `macro_rules!` `#[$meta]` attribute forwarding.
+  - `CH-P2-6` [P0]: Tracked balanced `[...]`/`(...)` spans in `preceding_attr_start`, stopped blinding known code files on `\x00` in `suppress::scan_diff`, and required non-empty matching `git_tree` on per-test receipts in `src/citation_checks.rs`.
+  - `CH-P2-7` [P0]: Validated/clamped wait & timeout durations (`waitSeconds`, `wait_ms`, `CHISEL_JOB_TIME_LIMIT_SECS`, `CHISEL_MCP_WAIT_SECS`) and switched to `saturating_add` + `Instant::checked_add`.
+  - `CH-P2-9` & `CH-P2-10` [P1]: Blocked `sgconfig.yml` forbidden `testConfigs` segments at any path depth; stopped rationale scans at `*/`; banned `ALL`/`*` blanket rules; counted Unicode alphabetic chars while rejecting repeated-char filler (`why: aaa`); added flexible `#\s*shellcheck\s+disable`, `@ts-nocheck`, `.only`/`.fixme`, `# mypy: ignore-errors`, `# pylint: disable`, `# pyright: ignore`, `# nosec`, Go custom-receiver `.Skip` + `/*nolint*/`.
+  - `CH-P2-11` [P1]: Added empty-extraction fail-closed, Allman + single-line enum support, and C/C++/Go leading-zero octal (`0755`) parsing in `src/bijection.rs` and `src/bijection_extract.rs`.
+  - `CH-P2-12` [P1]: Migrated `note_job`, `cancel_job_value`, `start_job`, and `file_lock_tool` to atomic `Store::edit_and_save` so concurrent generation bumps never drop terminal `"cancelled"` state.
+  - `CH-P2-13` [P1]: Rejected missing, non-numeric, and duplicate `Content-Length` headers as fatal framing errors in `src/mcp.rs::read_incoming`.
+  - `CH-P2-14` [P2]: Decoded RFC 8259 UTF-16 surrogate pairs (`\ud83e\udd80`) in `src/json.rs`.
+  - `CH-P2-15` [P2]: Rejected unknown flags (`-V`) and positionals on `chisel-mcp`/`serve-mcp` (exit `2`), validated job existence in `cancel_job_value` before writing cancel files, and enforced unsafe-path refusal on `capture`.
+  - `CH-P2-16` [P2]: Added `src/sanitize.rs` redacting credentials (`ghp_`, `sk-`, `AKIA`, `Bearer `, PEM) and defanging prompt-injection tags (`</stored-data>`, `<system>`, `<instructions>`, `<untrusted_source>`) across MCP and gate outputs.
+- Added full regression suites in `tests/pass2_qa_p0.rs`, `tests/pass2_qa_p0_b.rs`, `tests/pass2_qa_p1.rs`, and `tests/pass2_qa_p2.rs`.
+
+---
+
+## 2026-12-25 -- 0.29.0: Velum v0.3.0, Shared Standalone Conventions, Field Review P0 cold-start fix, Laws G1/G2/G4/G5/G6, Limes R2 hook
+- Embedded `Velum v0.3.0` subset verbatim (`src/velum/{compact,crypto,git_union,health,json,json_parse,root,stamp}.rs`) and pinned hashes in `tests/velum_copy.rs` (`velum embed-check src/velum` PASS).
+- Implemented 4 Shared Standalone Conventions + Field Review P0 cold-start fix:
+  - Per-call `project_root` (`--project-root` / MCP `project_root`) defaulting to nearest git root and hard-refusing `$HOME`/filesystem roots unless `allow_home_root: true`.
+  - Fast incremental `chisel warm` / `--warm` (`src/warm.rs`) + bounded synchronous `wait_ms` (default `5000`) on read MCP tools; genuine cold-start overruns return structured non-error `{"status":"indexing","health":"INDEXING","job_id":...,"progress":...}` (never MCP `isError: true`).
+  - Compact-by-default MCP/CLI JSON output (`<= 4 KB`, opt-in `verbose: true`) and unambiguous 5-state `health` (`UNINDEXED | INDEXING | READY_EMPTY | READY | ERROR`) in `chisel ready --json`.
+- Implemented Law G1 (`src/suppress/corpus.rs`, `src/runner_gate.rs`, `src/runner_gate_rules.rs`): whole-corpus raw UTF-8 pre-AST suppression scan (`suppress-scan --corpus` + ephemeral OS-temp `--self-test`, carving out strictly `sgconfig.yml` `testConfigs` YAML) and `runner-gate --staged|--corpus` blocking default-off offline audit gate toggles, CLI waiver backdoors, and Law G4 shadow-copy+patch build scripts while preserving genuinely slow optional lanes (fuzz / cloud E2E).
+- Implemented Law G2 (`src/allowlist.rs`, `src/allowlist_sig.rs`): hardcoded `.sigillum/allowlist.json` (+ `.sig`, zero `--allowlist` CLI flag) enforcing strict JSON schema (rejecting unknown fields like `approvedBy`), `-n sigillum-allowlist` OpenSSH verification against `<os-home>/.config/sigillum/allowed_signers`, live `sha256-c1` `lineSha256`, and unused/stale entry fail-closed enforcement.
+- Implemented Law G4 (`src/git.rs`, `velum::git_union`): NUL-safe tracked+untracked-minus-deleted denominator preserving `.h/.hh/.hpp/.hxx/.inl/.ipp` headers and `tests/**`/`gates/**`, emitting `denominator` + `subprocess_exit_code`.
+- Implemented Law G5 (`src/citation.rs`, `src/citation_checks.rs`, `src/bijection.rs`, `src/bijection_extract.rs`): 3-link conjunctive `verify-citation` writing git-tree-stamped receipts for Adsertio `proof-cite:`, and cross-language 1-to-1 `bijection-diff`.
+- Implemented Law G6 (`src/syntax.rs`, `src/syntax_tree.rs`, `src/presence.rs`): polyglot comment/docstring/string stripping (Rust nested `/* */` & `r#"..."#`, Python `"""..."""`, JS templates, Go raw strings, PowerShell `<# #>`) powering `check-presence` (`code-only` & `code-and-strings`, `comment_or_string_decoys_ignored`).
+- Implemented Idea 2.2 Limes `R2` hook (`src/risk_tier.rs`): `tcb_added_in_diff > 0` or `--limes-receipt` with `summary.added_in_diff > 0` elevates `risk_tier` to `R2`.
+- Exposed 5 new read-only MCP gate tools (`suppress_scan`, `runner_gate`, `verify_citation`, `bijection_diff`, `check_presence`) under the `gates` group (`34` total MCP tools across `7` groups, `27` read-only, `26` default Mem-Harness exposed); updated `README.md`, `tests/fixtures/mcp/default.jsonl`, `tests/surface_contract.rs`, `tests/tool_groups.rs`, `tests/round3.rs`, and added `tests/conventions_and_g1_g2.rs` + `tests/laws_g5_g6_and_limes.rs`.
+
+---
+
 ## 2026-12-11 -- 0.27.0: the map follows HEAD; answers say how old the map is
 - From the round-5 field report: the map sat about 160 commits behind HEAD for two days (`update` was manual), so the lead stopped using it.
 - `src/engine/fresh.rs`: `read_head` (moved from `ready.rs`), `follow_head` (run by `Engine::dispatch` before a `FIRST_USE_TOOLS` call that is not routed to an overlay), `update_whole` (clears `directory`/`only_files` for the refresh), `age_text`. Replies gain `map_refreshed` or `map_age` (+ `auto_update_job_id` while an update job catches up).
@@ -590,3 +667,10 @@ the scoped dir):
 
 826 tests passing (15 new), ruff clean. Profiled with cProfile; verified
 with stash-based A/B at function level.
+
+
+## 2026-12-25 — v0.29.0 Meta-Review #2 MCP framing hardening (`MR2-S-9`, `MR2-L-11`)
+
+- Extracted `src/mcp_frame.rs` (`MAX_BODY_BYTES = 4 MiB`, `MAX_SKIP_BODY_BYTES = 16 MiB`, `OVERSIZED_ID_PREFIX_BYTES = 8 KiB`, iterative zero-panic `extract_oversized_id`).
+- Updated `src/mcp.rs` to return `-32600` with extracted primitive `"id"` and matching framing (`Content-Length` vs newline), keeping sessions alive for `<= 16 MiB` drained frames and failing fatally immediately above `16 MiB` to prevent DoS hangs.
+- Added `tests/mr2_regressions.rs` and updated `COMPLETE_PROJECT_DOCUMENTATION.md` + `wiki-local/versions/v0.29.0-mr2-fixes.md`.

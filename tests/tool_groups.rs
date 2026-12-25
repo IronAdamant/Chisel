@@ -107,7 +107,7 @@ fn default_listing_and_instructions_are_unchanged() {
         lines, release,
         "default initialize/tools/list differ from the last release"
     );
-    assert_eq!(names(&lines[1]).len(), 29);
+    assert_eq!(names(&lines[1]).len(), 34);
     let init = json::parse(&lines[0]).unwrap();
     let instructions = init
         .get("result")
@@ -147,11 +147,11 @@ fn allowlist_and_denylist_filter_by_group_and_by_tool() {
         .and_then(|r| r.get("instructions"))
         .and_then(|v| v.as_str())
         .unwrap();
-    assert!(instructions.ends_with("\nTool groups on: core, risk, history (only churn). Off: maintenance, locks, issues. Change them with a \"chisel: disable <groups>\" or \"chisel: tools <groups>\" line in the agent-tools block of AGENTS.md; CHISEL_TOOLS / CHISEL_DISABLE override it."), "{instructions}");
+    assert!(instructions.ends_with("\nTool groups on: core, risk, history (only churn). Off: maintenance, locks, issues, gates. Change them with a \"chisel: disable <groups>\" or \"chisel: tools <groups>\" line in the agent-tools block of AGENTS.md; CHISEL_TOOLS / CHISEL_DISABLE override it."), "{instructions}");
 
     let lines = session(&[("CHISEL_DISABLE", "locks,history,start_job")], &[LIST]);
     let got = names(&lines[0]);
-    assert_eq!(got.len(), 29 - 6 - 5 - 1, "{got:?}");
+    assert_eq!(got.len(), 34 - 6 - 5 - 1, "{got:?}");
     assert!(
         got.iter().any(|n| n == "job_status")
             && !got
@@ -163,7 +163,7 @@ fn allowlist_and_denylist_filter_by_group_and_by_tool() {
         &[("CHISEL_TOOLS", "all"), ("CHISEL_DISABLE", "locks")],
         &[LIST],
     );
-    assert_eq!(names(&lines[0]).len(), 23);
+    assert_eq!(names(&lines[0]).len(), 28);
 }
 
 #[test]
@@ -181,7 +181,9 @@ fn a_disabled_tool_says_how_to_turn_it_back_on() {
         .unwrap();
     assert_eq!(text, "tool \"acquire_file_lock\" is disabled (group \"locks\") by CHISEL_DISABLE; remove \"locks\" from it to enable");
     assert!(
-        lines[1].contains("Tool groups on: core, risk, history, maintenance, issues. Off: locks."),
+        lines[1].contains(
+            "Tool groups on: core, risk, history, maintenance, issues, gates. Off: locks."
+        ),
         "stats does not report groups: {}",
         lines[1]
     );
@@ -210,7 +212,7 @@ fn an_unknown_name_stops_the_server_with_exit_2() {
     let (code, err) = startup("CHISEL_DISABLE", "lokcs");
     assert_eq!(code, Some(2));
     assert_eq!(err.lines().count(), 1, "{err}");
-    assert!(err.starts_with("CHISEL_DISABLE: unknown group \"lokcs\"; groups: core, risk, history, maintenance, locks, issues; tools: analyze, impact"), "{err}");
+    assert!(err.starts_with("CHISEL_DISABLE: unknown group \"lokcs\"; groups: core, risk, history, maintenance, locks, issues, gates; tools: analyze, impact"), "{err}");
 }
 
 #[test]
@@ -273,10 +275,10 @@ const BLOCK: &str = "# Project\n\n```agent-tools\n# one agent; CoordinationHub o
 fn an_agent_tools_block_in_agents_md_picks_the_groups() {
     let dir = project_with(BLOCK);
     let lines = session_in(&dir, &[], &[INIT, LIST, call("ownership").as_str()]);
-    assert_eq!(names(&lines[1]).len(), 29 - 6 - 5, "{:?}", names(&lines[1]));
+    assert_eq!(names(&lines[1]).len(), 34 - 6 - 5, "{:?}", names(&lines[1]));
     assert_eq!(list_changed(&lines[0]), Some(true));
     let text = instructions(&lines[0]);
-    assert!(text.ends_with("Tool groups on: core, risk, maintenance, issues. Off: history, locks. Change them with a \"chisel: disable <groups>\" or \"chisel: tools <groups>\" line in the agent-tools block of AGENTS.md; CHISEL_TOOLS / CHISEL_DISABLE override it."), "{text}");
+    assert!(text.ends_with("Tool groups on: core, risk, maintenance, issues, gates. Off: history, locks. Change them with a \"chisel: disable <groups>\" or \"chisel: tools <groups>\" line in the agent-tools block of AGENTS.md; CHISEL_TOOLS / CHISEL_DISABLE override it."), "{text}");
     assert!(lines[2].contains(r#"tool \"ownership\" is disabled (group \"history\") by AGENTS.md agent-tools line \"chisel: disable\"; remove \"history\" from it to enable"#), "{}", lines[2]);
 }
 
@@ -310,15 +312,15 @@ fn file_errors_are_warnings_and_never_stop_the_server() {
     let lines = session_in(&dir, &[], &[INIT, LIST, call("stats").as_str()]);
     assert_eq!(
         names(&lines[1]).len(),
-        29,
+        34,
         "bad lines must leave the default"
     );
     let text = instructions(&lines[0]);
-    assert!(text.contains("\nAGENTS.md agent-tools: unknown group \"lokcs\" for chisel; groups: core, risk, history, maintenance, locks, issues\n"), "{text}");
+    assert!(text.contains("\nAGENTS.md agent-tools: unknown group \"lokcs\" for chisel; groups: core, risk, history, maintenance, locks, issues, gates\n"), "{text}");
     assert!(text.contains("AGENTS.md agent-tools: group \"core\" is always on and cannot be disabled (\"core\") for chisel"), "{text}");
     assert!(
         text.lines().last().unwrap().starts_with(
-            "Tool groups on: core, risk, history, maintenance, locks, issues. Off: none."
+            "Tool groups on: core, risk, history, maintenance, locks, issues, gates. Off: none."
         ),
         "{text}"
     );
@@ -337,7 +339,7 @@ fn no_block_means_the_release_output() {
     // A block with lines only for other tools changes nothing Chisel lists.
     let dir = project_with("```agent-tools\ntrammel: disable locks\n```\n");
     let lines = session_in(&dir, &[], &[INIT, LIST]);
-    assert_eq!(names(&lines[1]).len(), 29);
+    assert_eq!(names(&lines[1]).len(), 34);
 }
 
 #[test]
@@ -356,7 +358,7 @@ fn editing_the_block_mid_session_notifies_and_applies() {
         line.trim_end().to_string()
     };
     send(LIST);
-    assert_eq!(names(&read()).len(), 29);
+    assert_eq!(names(&read()).len(), 34);
     std::fs::write(
         dir.join("AGENTS.md"),
         "```agent-tools\nchisel: disable locks\n```\n",
@@ -367,7 +369,7 @@ fn editing_the_block_mid_session_notifies_and_applies() {
         read(),
         r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
     );
-    assert_eq!(names(&read()).len(), 23);
+    assert_eq!(names(&read()).len(), 28);
     // A change that leaves the tool set alone sends no notification.
     std::fs::write(
         dir.join("AGENTS.md"),
@@ -375,7 +377,7 @@ fn editing_the_block_mid_session_notifies_and_applies() {
     )
     .unwrap();
     send(LIST);
-    assert_eq!(names(&read()).len(), 23);
+    assert_eq!(names(&read()).len(), 28);
     drop(stdin);
     let _ = child.wait();
 }

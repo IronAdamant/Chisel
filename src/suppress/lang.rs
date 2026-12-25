@@ -62,7 +62,7 @@ fn js_chain_hit(lx: &Lexed<'_>, start: usize) -> Option<(usize, String)> {
     let root = segments.first().map(|(s, _)| *s).unwrap_or("");
     let skip_pos = segments[1..]
         .iter()
-        .position(|(s, _)| *s == "skip" || *s == "skipIf")
+        .position(|(s, _)| matches!(*s, "skip" | "skipIf" | "only" | "fixme"))
         .map(|p| p + 1);
     let after_chain = skip_trivia(lx, end);
     let last_seg = segments.last().map(|(s, _)| *s).unwrap_or("");
@@ -151,20 +151,35 @@ fn js_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
         }
         at += 1;
     }
-    for needle in ["@ts-ignore", "@ts-expect-error", "eslint-disable"] {
+    for needle in [
+        "@ts-ignore",
+        "@ts-expect-error",
+        "@ts-nocheck",
+        "eslint-disable",
+    ] {
         comment_marker(lx, line, needle, false, out);
     }
+}
+
+fn comment_span_end(lx: &Lexed<'_>, start: usize, line_to: usize) -> usize {
+    let mut end = start;
+    while end < line_to && lx.zone(end) == Zone::Comment {
+        end += 1;
+    }
+    let slice = &lx.text[start..end];
+    slice.find("*/").map(|p| start + p).unwrap_or(end)
 }
 
 fn comment_marker(lx: &Lexed<'_>, line: usize, needle: &str, any_case: bool, out: &mut Vec<Hit>) {
     let (from, to) = lx.line_span(line);
     for at in find_all(lx.text, from, to, needle, any_case) {
         if lx.zone(at) == Zone::Comment {
+            let end = comment_span_end(lx, at, to);
             out.push(Hit {
                 line,
                 kind: Kind::LintComment,
                 with_reason: false,
-                mark: lx.text[at..to].trim().to_string(),
+                mark: lx.text[at..end].trim().to_string(),
             });
             return;
         }
@@ -234,6 +249,7 @@ fn python_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
     // Python lint comments must sit at the start of a `#` directive, not inside prose.
     let mut emitted_noqa = false;
     let mut emitted_type_ignore = false;
+    let mut emitted_other_lint = false;
     for at in find_all(lx.text, from, to, "#", false) {
         if lx.zone(at) != Zone::Comment {
             continue;
@@ -273,12 +289,73 @@ fn python_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
             });
             emitted_type_ignore = true;
         }
+        let is_extra_py_lint = lower
+            .strip_prefix("mypy:")
+            .map(str::trim_start)
+            .is_some_and(|r| r.starts_with("ignore-errors") || r.starts_with("disable-error-code"))
+            || lower
+                .strip_prefix("pylint:")
+                .map(str::trim_start)
+                .is_some_and(|r| r.starts_with("disable"))
+            || lower
+                .strip_prefix("pyright:")
+                .map(str::trim_start)
+                .and_then(|r| r.strip_prefix("ignore"))
+                .is_some_and(|r| !r.bytes().next().is_some_and(is_ident))
+            || lower
+                .strip_prefix("nosec")
+                .is_some_and(|r| !r.bytes().next().is_some_and(is_ident));
+        if !emitted_other_lint && is_extra_py_lint {
+            out.push(Hit {
+                line,
+                kind: Kind::LintComment,
+                with_reason: false,
+                mark: body.trim_end().to_string(),
+            });
+            emitted_other_lint = true;
+        }
     }
+}
+
+/// Extract Go test parameter names declared with `*testing.T`, `*testing.B`, `*testing.F`,
+/// or `testing.TB` (e.g. `func TestX(tt *testing.T)` -> `"tt"`).
+fn go_testing_param_names(text: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let b = text.as_bytes();
+    for marker in ["*testing.T", "*testing.B", "*testing.F", "testing.TB"] {
+        for pos in find_all(text, 0, b.len(), marker, false) {
+            let after = pos + marker.len();
+            if b.get(after).is_some_and(|c| is_ident(*c)) {
+                continue;
+            }
+            let mut end = pos;
+            while end > 0 && b[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0 && is_ident(b[start - 1]) {
+                start -= 1;
+            }
+            if start < end {
+                let param = &text[start..end];
+                if !names.contains(&param) {
+                    names.push(param);
+                }
+            }
+        }
+    }
+    names
 }
 
 fn go_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
     let (from, to) = lx.line_span(line);
     let b = lx.text.as_bytes();
+    let line_str = &lx.text[from..to];
+    let testing_params = if line_str.contains(".Skip") && lx.text.contains("testing.") {
+        go_testing_param_names(lx.text)
+    } else {
+        Vec::new()
+    };
     for needle in [".Skip(", ".Skipf(", ".SkipNow("] {
         for at in find_all(lx.text, from, to, needle, false) {
             let start = (from..at)
@@ -288,7 +365,10 @@ fn go_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
                 .unwrap_or(at);
             let receiver = &lx.text[start..at];
             let bounded = start == from || b[start - 1] != b'.';
-            if lx.zone(at) == Zone::Code && bounded && matches!(receiver, "t" | "b" | "tb" | "f") {
+            let is_test_recv = matches!(receiver, "t" | "b" | "tb" | "f" | "tt")
+                || testing_params.contains(&receiver)
+                || (!receiver.is_empty() && matches!(needle, ".Skipf(" | ".SkipNow("));
+            if lx.zone(at) == Zone::Code && bounded && is_test_recv {
                 out.push(Hit {
                     line,
                     kind: Kind::TestSkip,
@@ -301,14 +381,15 @@ fn go_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
     for at in find_all(lx.text, from, to, "nolint", false) {
         let before = lx.text[from..at].trim_end();
         if lx.zone(at) == Zone::Comment
-            && before.ends_with("//")
+            && (before.ends_with("//") || before.ends_with("/*"))
             && !b.get(at + 6).is_some_and(|c| is_ident(*c))
         {
+            let end = comment_span_end(lx, at, to);
             out.push(Hit {
                 line,
                 kind: Kind::LintComment,
                 with_reason: false,
-                mark: lx.text[at..to].trim().to_string(),
+                mark: lx.text[at..end].trim().to_string(),
             });
             break;
         }

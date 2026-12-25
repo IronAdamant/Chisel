@@ -4,13 +4,19 @@
 
 use crate::engine::Engine;
 use crate::json::{self, Value};
+use crate::mcp_frame::{read_incoming, FrameError};
 use crate::next_steps::compute_next_steps;
 use crate::schemas::tool_list_json;
 use crate::tool_groups::{Surface, ToolFilter};
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub use crate::mcp_frame::{
+    extract_oversized_id, read_message, write_message, MAX_BODY_BYTES, MAX_SKIP_BODY_BYTES,
+    OVERSIZED_ID_PREFIX_BYTES,
+};
 
 /// A call to a hidden tool, with its one-line explanation.
 struct DisabledTool(String);
@@ -24,7 +30,7 @@ pub fn call_budget() -> Duration {
         .and_then(|v| v.trim().parse::<u64>().ok())
     {
         Some(secs) => Duration::from_secs(secs.min(600)),
-        None => crate::engine::job_time_limit() + Duration::from_secs(60),
+        None => crate::engine::job_time_limit().saturating_add(Duration::from_secs(60)),
     }
 }
 
@@ -55,14 +61,26 @@ impl Projects {
         Ok(())
     }
 
-    /// The engine for this call: `project_dir` (the git root that holds it, else the folder
-    /// itself), or the server's own project. Without either, the refusal.
+    /// The engine for this call: `project_root` / `project_dir` (nearest git root, refusing
+    /// `$HOME` and filesystem roots unless `allow_home_root: true`), or the server's own project.
     fn engine_for(&mut self, args: &Value) -> Result<&mut Engine, String> {
-        let named = args
-            .get("project_dir")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let allow_home = args
+            .get("allow_home_root")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let raw_named = args.get("project_root").or_else(|| args.get("project_dir"));
+        let named = match raw_named {
+            None => None,
+            Some(v) => match v.as_str() {
+                Some(s) if !s.trim().is_empty() => Some(s.trim()),
+                _ => {
+                    return Err(
+                        "project_root/project_dir must be a non-empty absolute directory path string"
+                            .into(),
+                    );
+                }
+            },
+        };
         let key = match named {
             None => self
                 .default
@@ -73,11 +91,18 @@ impl Projects {
                 if !path.is_absolute() {
                     return Err(format!("project_dir must be an absolute path, got {dir}"));
                 }
-                if !path.is_dir() {
+                let validated = crate::velum::root::validate_root_path(&path, allow_home)
+                    .map_err(|e| e.to_string())?;
+                if !validated.is_dir() {
                     return Err(format!("project_dir {dir} is not a directory"));
                 }
-                let root = crate::engine::git_root(&path)
-                    .unwrap_or_else(|| std::fs::canonicalize(&path).unwrap_or(path));
+                let root = match crate::velum::root::discover_git_root(&validated, allow_home) {
+                    Ok(git_root) => std::fs::canonicalize(&git_root).unwrap_or(git_root),
+                    Err(crate::velum::root::RootError::NotGitRepo(_)) => {
+                        std::fs::canonicalize(&validated).unwrap_or(validated)
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
                 if !self.engines.contains_key(&root) {
                     // Inside a linked worktree whose main checkout has a snapshot: main's
                     // snapshot answers for this tree, as when the server starts there.
@@ -97,6 +122,9 @@ impl Projects {
                         _ => (root.clone(), None),
                     };
                     self.open(root.clone(), &project, None, worktree)?;
+                }
+                if let Some(eng) = self.engines.get_mut(&root) {
+                    eng.allow_home_root = allow_home;
                 }
                 root
             }
@@ -151,7 +179,35 @@ pub fn serve(
         let (body, newline) = match read_incoming(&mut input) {
             Ok(Some(body)) => body,
             Ok(None) => break,
-            Err(err) => {
+            Err(FrameError::Oversized {
+                id,
+                newline,
+                message,
+                fatal,
+            }) => {
+                let err_body = Value::object(vec![
+                    ("jsonrpc".into(), Value::String("2.0".into())),
+                    ("id".into(), id),
+                    (
+                        "error".into(),
+                        Value::object(vec![
+                            ("code".into(), Value::Int(-32600)),
+                            ("message".into(), Value::String(message.clone())),
+                        ]),
+                    ),
+                ]);
+                write_message(
+                    &mut output,
+                    &json::to_string(&err_body).unwrap_or_default(),
+                    newline,
+                )
+                .map_err(|e| e.to_string())?;
+                if fatal {
+                    return Err(message);
+                }
+                continue;
+            }
+            Err(FrameError::Parse { newline, message }) => {
                 let err_body = Value::object(vec![
                     ("jsonrpc".into(), Value::String("2.0".into())),
                     ("id".into(), Value::Null),
@@ -159,20 +215,39 @@ pub fn serve(
                         "error".into(),
                         Value::object(vec![
                             ("code".into(), Value::Int(-32700)),
-                            ("message".into(), Value::String(err.to_string())),
+                            ("message".into(), Value::String(message)),
                         ]),
                     ),
                 ]);
                 write_message(
                     &mut output,
                     &json::to_string(&err_body).unwrap_or_default(),
-                    true,
+                    newline,
                 )
                 .map_err(|e| e.to_string())?;
-                if err.kind() == io::ErrorKind::InvalidData {
-                    continue;
-                }
-                return Err(err.to_string());
+                continue;
+            }
+            Err(FrameError::Fatal {
+                newline, message, ..
+            }) => {
+                let err_body = Value::object(vec![
+                    ("jsonrpc".into(), Value::String("2.0".into())),
+                    ("id".into(), Value::Null),
+                    (
+                        "error".into(),
+                        Value::object(vec![
+                            ("code".into(), Value::Int(-32700)),
+                            ("message".into(), Value::String(message.clone())),
+                        ]),
+                    ),
+                ]);
+                write_message(
+                    &mut output,
+                    &json::to_string(&err_body).unwrap_or_default(),
+                    newline,
+                )
+                .map_err(|e| e.to_string())?;
+                return Err(message);
             }
         };
         let Ok(msg) = json::parse(&body) else {
@@ -195,8 +270,63 @@ pub fn serve(
             .map_err(|e| e.to_string())?;
             continue;
         };
+        if !matches!(msg, Value::Object(_)) {
+            let err = Value::object(vec![
+                ("jsonrpc".into(), Value::String("2.0".into())),
+                ("id".into(), Value::Null),
+                (
+                    "error".into(),
+                    Value::object(vec![
+                        ("code".into(), Value::Int(-32600)),
+                        (
+                            "message".into(),
+                            Value::String("request must be a JSON object".into()),
+                        ),
+                    ]),
+                ),
+            ]);
+            write_message(
+                &mut output,
+                &json::to_string(&err).unwrap_or_default(),
+                newline,
+            )
+            .map_err(|e| e.to_string())?;
+            continue;
+        }
         let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
         let id = msg.get("id").cloned();
+        if let Some(ref id_val) = id {
+            let valid_id = match id_val {
+                Value::Null | Value::Int(_) | Value::String(_) | Value::Shared(_) => true,
+                Value::Float(f) => f.is_finite(),
+                _ => false,
+            };
+            if !valid_id {
+                let err = Value::object(vec![
+                    ("jsonrpc".into(), Value::String("2.0".into())),
+                    ("id".into(), Value::Null),
+                    (
+                        "error".into(),
+                        Value::object(vec![
+                            ("code".into(), Value::Int(-32600)),
+                            (
+                                "message".into(),
+                                Value::String(
+                                    "Invalid Request: id must be string, number, or null".into(),
+                                ),
+                            ),
+                        ]),
+                    ),
+                ]);
+                write_message(
+                    &mut output,
+                    &json::to_string(&err).unwrap_or_default(),
+                    newline,
+                )
+                .map_err(|e| e.to_string())?;
+                continue;
+            }
+        }
         if (method.starts_with("notifications/")
             || method == "initialized"
             || id.is_none() && method != "initialize")
@@ -322,13 +452,42 @@ pub fn serve(
                         }
                         let steps = visible_steps(steps, groups);
                         name_tools_in(&mut result, &crate::engine::tool_prefix());
+                        crate::sanitize::sanitize_mcp_value(&mut result);
                         let failed = is_error_reply(name, &result);
-                        let mut payload = vec![("result".into(), result)];
+                        let verbose = args
+                            .get("verbose")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let mut full_pairs = vec![("result".into(), result.clone())];
                         if !steps.is_empty() {
-                            payload.push(("next_steps".into(), Value::Array(steps)));
+                            full_pairs.push(("next_steps".into(), Value::Array(steps.clone())));
                         }
-                        let text = json::to_string_pretty(&Value::object(payload))
+                        let full_payload = Value::object(full_pairs);
+                        let pretty = json::to_string_pretty(&full_payload)
                             .unwrap_or_else(|_| "{\"result\":null}".into());
+                        let text = if failed || verbose || pretty.len() <= 4096 {
+                            pretty
+                        } else {
+                            let shaped_result = crate::warm::compact_value(result, false, 2800);
+                            let mut compact_pairs = vec![("result".into(), shaped_result)];
+                            if !steps.is_empty() {
+                                compact_pairs.push(("next_steps".into(), Value::Array(steps)));
+                            }
+                            let compact_payload = Value::object(compact_pairs);
+                            let compact_str = json::to_string(&compact_payload)
+                                .unwrap_or_else(|_| "{\"result\":null}".into());
+                            if compact_str.len() <= 4096 {
+                                compact_str
+                            } else {
+                                let tighter = crate::warm::compact_value(
+                                    compact_payload,
+                                    false,
+                                    crate::warm::COMPACT_MAX_BYTES,
+                                );
+                                json::to_string(&tighter)
+                                    .unwrap_or_else(|_| "{\"result\":null}".into())
+                            }
+                        };
                         let mut reply = vec![(
                             "content".into(),
                             Value::Array(vec![Value::object(vec![
@@ -351,7 +510,12 @@ pub fn serve(
                                     Value::String(
                                         json::to_string(&Value::object(vec![
                                             ("status".into(), Value::String("error".into())),
-                                            ("message".into(), Value::String(e)),
+                                            (
+                                                "message".into(),
+                                                Value::String(
+                                                    crate::sanitize::sanitize_untrusted_text(&e),
+                                                ),
+                                            ),
                                         ]))
                                         .unwrap_or_default(),
                                     ),
@@ -518,116 +682,41 @@ fn name_tools_in(value: &mut Value, prefix: &str) {
     }
 }
 
-/// Replies that are errors, or that have no answer yet because the snapshot is empty or still
-/// being built, are marked `isError` so an agent never reads them as an empty answer.
+/// Replies that are errors are marked `isError`. Structured cold-start `"indexing"` replies
+/// are intentionally NON-errors so hosts never log them as backend failures.
 fn is_error_reply(name: &str, result: &Value) -> bool {
     match result.get("status").and_then(|v| v.as_str()) {
+        Some("indexing") => false,
         Some("error" | "git_error" | "no_data" | "building" | "not_found") => true,
         Some("failed") => name == "job_status",
         _ => false,
     }
 }
 
-/// The call's arguments without `project_dir`, which picks the engine and is not a tool argument.
+/// Strip routing arguments (`project_root`, `project_dir`, `allow_home_root`) before forwarding.
 fn without_project_dir(args: &Value) -> Value {
     match args.as_object() {
-        Some(pairs) if pairs.iter().any(|(k, _)| k.as_str() == "project_dir") => Value::Object(
-            pairs
-                .iter()
-                .filter(|(k, _)| k.as_str() != "project_dir")
-                .cloned()
-                .collect(),
-        ),
+        Some(pairs)
+            if pairs.iter().any(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "project_dir" | "project_root" | "allow_home_root"
+                )
+            }) =>
+        {
+            Value::Object(
+                pairs
+                    .iter()
+                    .filter(|(k, _)| {
+                        !matches!(
+                            k.as_str(),
+                            "project_dir" | "project_root" | "allow_home_root"
+                        )
+                    })
+                    .cloned()
+                    .collect(),
+            )
+        }
         _ => args.clone(),
     }
-}
-
-pub fn read_message(input: &mut impl Read) -> io::Result<Option<String>> {
-    Ok(read_incoming(input)?.map(|(body, _)| body))
-}
-
-fn read_incoming(input: &mut impl Read) -> io::Result<Option<(String, bool)>> {
-    let mut buf = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        let n = input.read(&mut byte)?;
-        if n == 0 {
-            if buf.is_empty() {
-                return Ok(None);
-            }
-            break;
-        }
-        if buf.is_empty() && byte[0].is_ascii_whitespace() {
-            continue;
-        }
-        buf.push(byte[0]);
-        if buf[0] == b'{' || buf[0] == b'[' {
-            if byte[0] == b'\n' {
-                if buf.last() == Some(&b'\n') {
-                    buf.pop();
-                }
-                if buf.last() == Some(&b'\r') {
-                    buf.pop();
-                }
-                return Ok(Some((String::from_utf8_lossy(&buf).into_owned(), true)));
-            }
-            if buf.len() > 8 * 1024 * 1024 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
-            }
-            continue;
-        }
-        if buf.ends_with(b"\r\n\r\n") || buf.ends_with(b"\n\n") {
-            break;
-        }
-        if buf.len() > 64 * 1024 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "header too large",
-            ));
-        }
-    }
-    if buf.is_empty() {
-        return Ok(None);
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let mut len = 0usize;
-    for line in text.split(['\r', '\n']) {
-        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-            len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    if len > 8 * 1024 * 1024 {
-        discard_bytes(input, len)?;
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
-    }
-    let mut body = vec![0u8; len];
-    if len > 0 {
-        input.read_exact(&mut body)?;
-    }
-    Ok(Some((String::from_utf8_lossy(&body).into_owned(), false)))
-}
-
-fn discard_bytes(input: &mut impl Read, mut left: usize) -> io::Result<()> {
-    let mut buf = [0u8; 8192];
-    while left > 0 {
-        let take = left.min(buf.len());
-        let n = input.read(&mut buf[..take])?;
-        if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "body ended early",
-            ));
-        }
-        left -= n;
-    }
-    Ok(())
-}
-
-pub fn write_message(output: &mut impl Write, body: &str, newline: bool) -> io::Result<()> {
-    if newline {
-        writeln!(output, "{body}")?;
-    } else {
-        write!(output, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
-    }
-    output.flush()
 }

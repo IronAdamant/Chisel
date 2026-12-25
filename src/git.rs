@@ -4,18 +4,64 @@ use std::collections::BTreeMap;
 use std::process::{Command, Output};
 use std::sync::Arc;
 
+/// Scrub ALL inherited `GIT_*` environment variables case-insensitively and neutralize
+/// system/global git configs so caller-controlled `GIT_CONFIG_COUNT` / `core.fsmonitor` /
+/// `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE` / `GIT_COMMON_DIR` / `GIT_EXEC_PATH`
+/// can never hijack git queries or execute arbitrary commands.
+pub(crate) fn strip_git_override_envs(cmd: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+            cmd.env_remove(&k);
+        }
+    }
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1").env(
+        "GIT_CONFIG_GLOBAL",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+    );
+}
+
+pub use crate::git_config::{
+    local_repo_sets_autocrlf, parse_core_autocrlf, read_system_autocrlf_from_git_bin,
+};
+
+/// Build a hardened `git` subprocess using the trusted OS `git` binary (never `.cmd`/`.bat`
+/// from `PATH`), scrubbing all `GIT_*` env vars case-insensitively, neutralizing system and
+/// global git configs, disabling `core.fsmonitor`, preserving safe Windows `core.autocrlf`
+/// from trusted `<GitInstallDir>/etc/gitconfig` when unset in local `.git/config`, disabling
+/// optional locks & prompts, and detaching stdin.
+pub(crate) fn safe_git_command_for_repo(
+    repo: Option<&std::path::Path>,
+    no_optional_locks: bool,
+) -> Command {
+    let git_bin = crate::os_trust::trusted_git_path_or_sentinel();
+    let mut cmd = Command::new(&git_bin);
+    strip_git_override_envs(&mut cmd);
+    if no_optional_locks {
+        cmd.arg("--no-optional-locks");
+    }
+    cmd.args(["-c", "core.fsmonitor=false"]);
+    if let Some(autocrlf) = crate::git_config::effective_windows_autocrlf_arg(repo, &git_bin) {
+        cmd.args(["-c", autocrlf]);
+    }
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    cmd
+}
+
+/// Build a hardened `git` subprocess without repository-local `core.autocrlf` inspection.
+pub(crate) fn safe_git_command(no_optional_locks: bool) -> Command {
+    safe_git_command_for_repo(None, no_optional_locks)
+}
+
 /// git with `GIT_INDEX_FILE` set: a worktree overlay reads a worktree through a private,
 /// refreshed copy of its index, so it never writes (or locks) the worktree's own index.
 pub fn index_file_runner(index: std::path::PathBuf) -> GitRunner {
     Arc::new(move |repo, args| {
-        let mut cmd = Command::new("git");
-        cmd.arg("--no-optional-locks")
-            .args(args)
+        let mut cmd = safe_git_command_for_repo(Some(std::path::Path::new(repo)), true);
+        cmd.args(args)
             .current_dir(repo)
-            .env("GIT_INDEX_FILE", &index)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null());
+            .env("GIT_INDEX_FILE", &index);
         cmd.output()
     })
 }
@@ -26,13 +72,8 @@ pub type GitRunner = Arc<dyn Fn(&str, &[&str]) -> Result<Output, std::io::Error>
 /// Read-only git command builder with optional locks disabled (`GIT_OPTIONAL_LOCKS=0` and
 /// `--no-optional-locks`) so concurrent agents never contend on `.git/index.lock`.
 pub fn real_git_command(repo: &str, args: &[&str]) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("--no-optional-locks")
-        .args(args)
-        .current_dir(repo)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null());
+    let mut cmd = safe_git_command_for_repo(Some(std::path::Path::new(repo)), true);
+    cmd.args(args).current_dir(repo);
     cmd
 }
 
@@ -110,6 +151,21 @@ impl GitAnalyzer {
         let output = (self.runner)(&self.repo_dir, args)
             .map_err(|e| GitError(format!("git {} failed: {e}", args.join(" "))))?;
         finish(args, output)
+    }
+
+    fn run_bytes(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
+        let output = (self.runner)(&self.repo_dir, args)
+            .map_err(|e| GitError(format!("git {} failed: {e}", args.join(" "))))?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(GitError(if stderr.is_empty() {
+                format!("git {} exited {}", args.join(" "), output.status)
+            } else {
+                stderr
+            }))
+        }
     }
 
     pub fn parse_log(&self) -> Result<Vec<Commit>, GitError> {
@@ -231,21 +287,28 @@ impl GitAnalyzer {
     }
 
     pub fn untracked(&self) -> Result<Vec<String>, GitError> {
-        let raw = self.run(&["ls-files", "--others", "--exclude-standard"])?;
-        Ok(raw
-            .lines()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect())
+        let raw = self.run_bytes(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let (paths, _) = crate::velum::git_union::compute_union_paths(&raw, &[]);
+        Ok(crate::corpus_guard::filter_contained_rel_paths(
+            std::path::Path::new(&self.repo_dir),
+            paths,
+        ))
     }
 
     pub fn ls_code_candidates(&self) -> Result<Vec<String>, GitError> {
-        let raw = self.run(&["ls-files", "--cached", "--others", "--exclude-standard"])?;
-        Ok(raw
-            .lines()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect())
+        let union_z = self.run_bytes(&[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])?;
+        let deleted_z = self.run_bytes(&["ls-files", "--deleted", "-z"])?;
+        let (paths, _) = crate::velum::git_union::compute_union_paths(&union_z, &deleted_z);
+        Ok(crate::corpus_guard::filter_contained_rel_paths(
+            std::path::Path::new(&self.repo_dir),
+            paths,
+        ))
     }
 
     pub fn changed_functions(&self, file: &str, r#ref: &str) -> Result<Vec<String>, GitError> {
@@ -677,14 +740,11 @@ pub struct WorkTree {
 /// is missing, or on any git failure: the caller records no tree.
 pub fn worktree_tree(project: &std::path::Path, exclude: &[String]) -> Option<WorkTree> {
     let git = |index: Option<&std::path::Path>, args: &[&str]| -> Option<String> {
-        let mut cmd = Command::new("git");
+        let mut cmd = safe_git_command_for_repo(Some(project), false);
         cmd.arg("-C")
             .arg(project)
             .args(["-c", "core.splitIndex=false"])
             .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         if let Some(index) = index {
             cmd.env("GIT_INDEX_FILE", index);

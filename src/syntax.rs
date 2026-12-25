@@ -1,440 +1,256 @@
-//! Homegrown syntax tree. No tree-sitter crate.
-//! Python and JavaScript/TypeScript become a module node with function and class children.
-//! Python unit extraction goes through this tree. Other languages keep their scanners.
+//! Polyglot lexical comment/string stripping (Law G6) and syntax-tree facade.
+//!
+//! First principles: positive structural presence checks and constant extractors must
+//! never be fooled by dead comments, docstrings, or inert string literals. This module
+//! classifies every byte of source text into `Code`, `Comment`, `Docstring`, or `Str`
+//! across Rust (raw strings `r#"..."#`, nested `/* /* */ */`), C/C++/JS/TS/JVM (`//`,
+//! `/* */`, JS templates), Go (raw backtick strings), Python (`#`, `"""..."""`
+//! docstrings), PowerShell (`<# ... #>`, `#`, backtick escapes), and `#`-comment scripts.
 
-use crate::extract::CodeUnit;
+use crate::syntax_lex::{
+    cpp_raw_string_end, is_cpp_digit_sep, is_python_docstring_start, js_regex_end, line_end,
+    ps_double_end, ps_herestring_end, ps_single_end, quoted_end, raw_backtick_end, rust_char_end,
+    rust_raw_end, triple_end,
+};
+pub use crate::syntax_tree::{parse, python_units, Node};
 
+/// Lexical classification of each byte in a source file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Code,
+    Comment,
+    Docstring,
+    Str,
+}
+
+/// Comment and string literal grammar family for polyglot stripping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolyglotSyntax {
+    Rust,
+    /// `//`, `/* */`, quotes, triple quotes, and backtick template literals (C/C++/JS/TS/JVM/C#).
+    CLike,
+    /// Like `CLike`, except backtick literals are raw (backslashes do not escape `` ` ``).
+    Go,
+    /// `#` comments, single/double quotes, and `"""..."""` / `'''...'''` docstrings/strings.
+    Python,
+    /// `<# ... #>` block comments, `#` line comments, `@"..."@` / `@'...'@`, backtick escapes.
+    PowerShell,
+    /// `#` comments (shell, YAML, TOML, Makefile, Ruby).
+    Hash,
+    /// Unknown/plain text: every byte is treated as `Zone::Code`.
+    Plain,
+}
+
+/// Stripping mode for Law G6 positive presence checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripMode {
+    /// Strip comments, docstrings, and string literals (keep executable code tokens only).
+    CodeOnly,
+    /// Strip comments and docstrings, preserving string literals (e.g. CLI flag literals).
+    CodeAndStrings,
+}
+
+impl StripMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CodeOnly => "code-only",
+            Self::CodeAndStrings => "code-and-strings",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "code-only" | "code_only" => Ok(Self::CodeOnly),
+            "code-and-strings" | "code_and_strings" => Ok(Self::CodeAndStrings),
+            other => Err(format!(
+                "invalid mode '{other}' (expected code-only or code-and-strings)"
+            )),
+        }
+    }
+}
+
+/// Paired stripped and decoy-only views of a source file with exact 1-to-1 line alignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Node {
-    pub kind: &'static str,
-    pub name: String,
-    pub line_start: usize,
-    pub line_end: usize,
-    pub children: Vec<Node>,
+pub struct StrippedSource {
+    pub syntax: PolyglotSyntax,
+    pub zones: Vec<Zone>,
+    /// Kept bytes (stripped zones replaced with ASCII spaces; `\n` always preserved).
+    pub kept: String,
+    /// Stripped bytes only (kept zones replaced with ASCII spaces; `\n` always preserved).
+    pub stripped_only: String,
 }
 
-pub fn parse(language: &str, source: &str) -> Option<Node> {
-    match language {
-        "python" => Some(parse_python(source)),
-        "javascript" | "typescript" => Some(parse_javascript(source)),
-        _ => None,
-    }
-}
-
-pub fn python_units(file_path: &str, source: &str) -> Vec<CodeUnit> {
-    flatten(file_path, &parse_python(source))
-}
-
-fn flatten(file_path: &str, node: &Node) -> Vec<CodeUnit> {
-    let mut units = Vec::new();
-    walk(file_path, node, &mut units);
-    units
-}
-
-fn walk(file_path: &str, node: &Node, units: &mut Vec<CodeUnit>) {
-    if node.kind == "function" || node.kind == "async_function" || node.kind == "class" {
-        units.push(CodeUnit {
-            file_path: file_path.to_string(),
-            name: node.name.clone(),
-            unit_type: node.kind.to_string(),
-            line_start: node.line_start,
-            line_end: node.line_end,
-        });
-    }
-    for child in &node.children {
-        walk(file_path, child, units);
-    }
-}
-
-fn parse_python(source: &str) -> Node {
-    let lines: Vec<&str> = source
-        .split('\n')
-        .map(|l| l.trim_end_matches('\r'))
-        .collect();
-    let mut module = Node {
-        kind: "module",
-        name: String::new(),
-        line_start: 1,
-        line_end: lines.len().max(1),
-        children: Vec::new(),
+/// Classify a repository-relative path into its `PolyglotSyntax`.
+pub fn classify_syntax(path: &str) -> PolyglotSyntax {
+    let norm = path.replace('\\', "/");
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    let lower = base.to_ascii_lowercase();
+    let ext = match lower.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext,
+        _ => "",
     };
-    let mut depth = 0i32;
-    let mut quote: Quote = Quote::None;
-    // (indent, is_class, bare class name). Functions are pushed so a nested def
-    // is not qualified; only a def whose enclosing block is a class becomes Class.method.
-    let mut stack: Vec<(usize, bool, String)> = Vec::new();
+    match ext {
+        "rs" => PolyglotSyntax::Rust,
+        "py" | "pyi" | "pyw" => PolyglotSyntax::Python,
+        "go" => PolyglotSyntax::Go,
+        "ps1" | "psm1" | "psd1" => PolyglotSyntax::PowerShell,
+        "c" | "h" | "hh" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "inl" | "ipp" | "m" | "mm"
+        | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "java" | "kt" | "kts"
+        | "scala" | "groovy" | "cs" | "swift" | "dart" | "php" => PolyglotSyntax::CLike,
+        "sh" | "bash" | "zsh" | "ksh" | "fish" | "yml" | "yaml" | "mk" | "rb" | "toml" | "cfg"
+        | "ini" | "conf" | "env" | "properties" => PolyglotSyntax::Hash,
+        _ => {
+            if matches!(lower.as_str(), "makefile" | "gnumakefile" | "justfile")
+                || lower.starts_with("dockerfile")
+                || norm.contains(".githooks/")
+                || norm.contains(".husky/")
+            {
+                PolyglotSyntax::Hash
+            } else {
+                PolyglotSyntax::Plain
+            }
+        }
+    }
+}
+
+/// Classify every byte of `text` into its lexical `Zone`.
+pub fn lex_zones(text: &str, syntax: PolyglotSyntax) -> Vec<Zone> {
+    let b = text.as_bytes();
+    let n = b.len();
+    let mut z = vec![Zone::Code; n];
     let mut i = 0;
-    while i < lines.len() {
-        let (clean, next_depth, next_quote) = scan_py_line(lines[i], depth, quote);
-        let trimmed = clean.trim();
-        let raw_trim = lines[i].trim();
-        let skip_stack = raw_trim.is_empty() || raw_trim.starts_with('#') || quote != Quote::None;
-        if depth == 0 && quote == Quote::None && !skip_stack {
-            let indent = indent_of(lines[i]);
-            stack.retain(|(ind, _, _)| *ind < indent);
-            if let Some(name) = class_name(trimmed) {
-                let end = block_end(&lines, i, indent);
-                module.children.push(Node {
-                    kind: "class",
-                    name: name.clone(),
-                    line_start: i + 1,
-                    line_end: end,
-                    children: Vec::new(),
-                });
-                stack.push((indent, true, name));
-            } else if let Some((name, is_async)) = def_name(trimmed) {
-                let parent = match stack.last() {
-                    Some((_, true, class_name)) => Some(class_name.clone()),
-                    _ => None,
-                };
-                let qname = match &parent {
-                    Some(p) => format!("{p}.{name}"),
-                    None => name,
-                };
-                let end = block_end(&lines, i, indent);
-                module.children.push(Node {
-                    kind: if is_async {
-                        "async_function"
+    while i < n {
+        let next = b.get(i + 1).copied();
+        let (end, mark_zone) = match (syntax, b[i]) {
+            (PolyglotSyntax::Plain, _) => break,
+            (PolyglotSyntax::Rust | PolyglotSyntax::CLike | PolyglotSyntax::Go, b'/')
+                if next == Some(b'/') =>
+            {
+                (line_end(b, i), Some(Zone::Comment))
+            }
+            (PolyglotSyntax::Rust, b'/') if next == Some(b'*') => {
+                let (mut j, mut depth) = (i + 2, 1usize);
+                while j < n && depth > 0 {
+                    if b[j] == b'/' && b.get(j + 1) == Some(&b'*') {
+                        depth += 1;
+                        j += 2;
+                    } else if b[j] == b'*' && b.get(j + 1) == Some(&b'/') {
+                        depth -= 1;
+                        j += 2;
                     } else {
-                        "function"
-                    },
-                    name: qname,
-                    line_start: i + 1,
-                    line_end: end,
-                    children: Vec::new(),
-                });
-                stack.push((indent, false, String::new()));
-            }
-        }
-        depth = next_depth;
-        quote = next_quote;
-        i += 1;
-    }
-    module
-}
-
-fn parse_javascript(source: &str) -> Node {
-    let lines: Vec<&str> = source
-        .split('\n')
-        .map(|l| l.trim_end_matches('\r'))
-        .collect();
-    let mut module = Node {
-        kind: "module",
-        name: String::new(),
-        line_start: 1,
-        line_end: lines.len().max(1),
-        children: Vec::new(),
-    };
-    let mut depth = 0i32;
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let trimmed = strip_js(line);
-        if depth == 0 {
-            if let Some(name) = js_name(&trimmed, "class ") {
-                module.children.push(Node {
-                    kind: "class",
-                    name,
-                    line_start: i + 1,
-                    line_end: js_end(&lines, i),
-                    children: Vec::new(),
-                });
-            } else if let Some(name) = js_name(&trimmed, "async function ") {
-                module.children.push(Node {
-                    kind: "async_function",
-                    name,
-                    line_start: i + 1,
-                    line_end: js_end(&lines, i),
-                    children: Vec::new(),
-                });
-            } else if let Some(name) = js_name(&trimmed, "function ") {
-                module.children.push(Node {
-                    kind: "function",
-                    name,
-                    line_start: i + 1,
-                    line_end: js_end(&lines, i),
-                    children: Vec::new(),
-                });
-            }
-        }
-        depth += brace_delta(line);
-        if depth < 0 {
-            depth = 0;
-        }
-        i += 1;
-    }
-    module
-}
-
-fn js_name(trimmed: &str, prefix: &str) -> Option<String> {
-    let rest = trimmed.trim_start().strip_prefix(prefix)?;
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
-        .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
-}
-
-fn js_end(lines: &[&str], start: usize) -> usize {
-    let mut depth = 0i32;
-    let mut seen = false;
-    let mut i = start;
-    while i < lines.len() {
-        depth += brace_delta(lines[i]);
-        if lines[i].contains('{') {
-            seen = true;
-        }
-        if seen && depth <= 0 {
-            return i + 1;
-        }
-        i += 1;
-    }
-    lines.len().max(start + 1)
-}
-
-fn brace_delta(line: &str) -> i32 {
-    let mut d = 0i32;
-    for c in strip_js(line).chars() {
-        match c {
-            '{' => d += 1,
-            '}' => d -= 1,
-            _ => {}
-        }
-    }
-    d
-}
-
-fn strip_js(line: &str) -> String {
-    let mut out = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_str: Option<char> = None;
-    while let Some(c) = chars.next() {
-        if let Some(q) = in_str {
-            if c == '\\' {
-                chars.next();
-                continue;
-            }
-            if c == q {
-                in_str = None;
-            }
-            continue;
-        }
-        if c == '/' && chars.peek() == Some(&'/') {
-            break;
-        }
-        if c == '"' || c == '\'' || c == '`' {
-            in_str = Some(c);
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn indent_of(line: &str) -> usize {
-    line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
-}
-
-fn class_name(trimmed: &str) -> Option<String> {
-    let rest = trimmed.strip_prefix("class ")?;
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
-}
-
-fn def_name(trimmed: &str) -> Option<(String, bool)> {
-    let (rest, is_async) = if let Some(r) = trimmed.strip_prefix("async def ") {
-        (r, true)
-    } else {
-        let r = trimmed.strip_prefix("def ")?;
-        (r, false)
-    };
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some((name, is_async))
-    }
-}
-
-fn block_end(lines: &[&str], start: usize, ind: usize) -> usize {
-    let mut end = start + 1;
-    let mut i = start + 1;
-    let mut depth = bracket_delta(lines[start]);
-    while i < lines.len() {
-        let line = lines[i];
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            i += 1;
-            continue;
-        }
-        if depth == 0 && indent_of(line) <= ind && !trimmed.starts_with('@') {
-            break;
-        }
-        end = i + 1;
-        depth += bracket_delta(line);
-        if depth < 0 {
-            depth = 0;
-        }
-        i += 1;
-    }
-    end
-}
-
-fn bracket_delta(line: &str) -> i32 {
-    let mut d = 0i32;
-    let mut chars = line.chars().peekable();
-    let mut in_str: Option<char> = None;
-    while let Some(c) = chars.next() {
-        if let Some(q) = in_str {
-            if c == '\\' {
-                chars.next();
-                continue;
-            }
-            if c == q {
-                in_str = None;
-            }
-            continue;
-        }
-        if c == '#' {
-            break;
-        }
-        if c == '"' || c == '\'' {
-            in_str = Some(c);
-            continue;
-        }
-        match c {
-            '(' | '[' | '{' => d += 1,
-            ')' | ']' | '}' => d -= 1,
-            _ => {}
-        }
-    }
-    d
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Quote {
-    None,
-    Single(char),
-    Triple(char),
-}
-
-/// Track parentheses and quotes, including triple-quoted strings that span lines.
-/// Parentheses inside strings do not hide the next `def`.
-fn scan_py_line(line: &str, depth_in: i32, mut quote: Quote) -> (String, i32, Quote) {
-    let mut out = String::new();
-    let mut depth = depth_in;
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
-        if let Quote::Triple(q) = quote {
-            if bytes[i..].starts_with(&[q as u8, q as u8, q as u8]) {
-                quote = Quote::None;
-                i += 3;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if let Quote::Single(q) = quote {
-            if c == '\\' {
-                i += 1;
-                if i < bytes.len() {
-                    i += 1;
+                        j += 1;
+                    }
                 }
-                continue;
+                (j, Some(Zone::Comment))
             }
-            if c == q {
-                quote = Quote::None;
+            (PolyglotSyntax::CLike | PolyglotSyntax::Go, b'/') if next == Some(b'*') => {
+                let end = text[i + 2..].find("*/").map(|p| i + 2 + p + 2).unwrap_or(n);
+                (end, Some(Zone::Comment))
             }
-            i += 1;
-            continue;
-        }
-        if c == '#' && depth == 0 {
-            break;
-        }
-        if c == '"' || c == '\'' {
-            if i + 2 < bytes.len() && bytes[i + 1] == bytes[i] && bytes[i + 2] == bytes[i] {
-                quote = Quote::Triple(c);
-                i += 3;
-                continue;
+            (PolyglotSyntax::CLike, b'/') => match js_regex_end(b, &z, i) {
+                Some(end) => (end, Some(Zone::Str)),
+                None => (i + 1, None),
+            },
+            (PolyglotSyntax::Rust, b'r' | b'b' | b'c') => match rust_raw_end(b, i) {
+                Some(end) => (end, Some(Zone::Str)),
+                None => (i + 1, None),
+            },
+            (PolyglotSyntax::Rust, b'"') => (quoted_end(b, i, b'"', false), Some(Zone::Str)),
+            (PolyglotSyntax::Rust, b'\'') => match rust_char_end(b, i) {
+                Some(end) => (end, Some(Zone::Str)),
+                None => (i + 1, None),
+            },
+            (PolyglotSyntax::Python, q @ (b'"' | b'\''))
+                if next == Some(q) && b.get(i + 2) == Some(&q) =>
+            {
+                let end = triple_end(b, i, q);
+                let zone = if is_python_docstring_start(b, i) {
+                    Zone::Docstring
+                } else {
+                    Zone::Str
+                };
+                (end, Some(zone))
             }
-            quote = Quote::Single(c);
-            i += 1;
-            continue;
-        }
-        match c {
-            '(' | '[' | '{' => {
-                depth += 1;
-                if depth_in == 0 || depth == 1 {
-                    out.push(c);
+            (PolyglotSyntax::CLike, b'R') if next == Some(b'"') => match cpp_raw_string_end(b, i) {
+                Some(end) => (end, Some(Zone::Str)),
+                None => (i + 1, None),
+            },
+            (PolyglotSyntax::CLike, b'"') if next == Some(b'"') && b.get(i + 2) == Some(&b'"') => {
+                (triple_end(b, i, b'"'), Some(Zone::Str))
+            }
+            (PolyglotSyntax::CLike, b'\'') if is_cpp_digit_sep(b, i) => (i + 1, None),
+            (
+                PolyglotSyntax::CLike
+                | PolyglotSyntax::Go
+                | PolyglotSyntax::Python
+                | PolyglotSyntax::Hash,
+                q @ (b'"' | b'\''),
+            ) => (quoted_end(b, i, q, true), Some(Zone::Str)),
+            (PolyglotSyntax::CLike, b'`') => (quoted_end(b, i, b'`', false), Some(Zone::Str)),
+            (PolyglotSyntax::Go, b'`') => (raw_backtick_end(b, i), Some(Zone::Str)),
+            (PolyglotSyntax::PowerShell, b'<') if next == Some(b'#') => {
+                let end = text[i + 2..].find("#>").map(|p| i + 2 + p + 2).unwrap_or(n);
+                (end, Some(Zone::Comment))
+            }
+            (PolyglotSyntax::PowerShell, b'@') if matches!(next, Some(b'"' | b'\'')) => {
+                match ps_herestring_end(b, i, next.unwrap_or(b'"')) {
+                    Some(end) => (end, Some(Zone::Str)),
+                    None => (i + 1, None),
                 }
             }
-            ')' | ']' | '}' => {
-                depth -= 1;
-                out.push(c);
+            (PolyglotSyntax::PowerShell, b'"') => (ps_double_end(b, i), Some(Zone::Str)),
+            (PolyglotSyntax::PowerShell, b'\'') => (ps_single_end(b, i), Some(Zone::Str)),
+            (PolyglotSyntax::PowerShell, b'#') => (line_end(b, i), Some(Zone::Comment)),
+            (PolyglotSyntax::Python, b'#') => (line_end(b, i), Some(Zone::Comment)),
+            (PolyglotSyntax::Hash, b'#')
+                if i == 0
+                    || b[i - 1].is_ascii_whitespace()
+                    || matches!(b[i - 1], b';' | b'&' | b'|' | b'(' | b')') =>
+            {
+                (line_end(b, i), Some(Zone::Comment))
             }
-            _ => {
-                if depth <= 0 {
-                    out.push(c);
-                }
+            _ => (i + 1, None),
+        };
+        if let Some(zone) = mark_zone {
+            for slot in &mut z[i.min(n)..end.min(n)] {
+                *slot = zone;
             }
         }
-        i += 1;
+        i = end.max(i + 1);
     }
-    (out, depth.max(0), quote)
+    z
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn triple_quoted_parens_do_not_hide_later_defs() {
-        let src = r#"
-class MigrationTests:
-    def test_create_model(self):
-        sql = """
-        CREATE TABLE x (id int)
-        """
-        return 1
-
-    def test_create_model2(self):
-        return 2
-
-    def test_outer(self):
-        def test_inner():
-            return 3
-
-def test_after():
-    pass
-"#;
-        let units = python_units("t.py", src);
-        let names: Vec<&str> = units.iter().map(|u| u.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "MigrationTests",
-                "MigrationTests.test_create_model",
-                "MigrationTests.test_create_model2",
-                "MigrationTests.test_outer",
-                "test_inner",
-                "test_after",
-            ]
-        );
+/// Strip comments/docstrings (and string literals in `CodeOnly` mode) from `text`,
+/// returning line-aligned `kept` and `stripped_only` views.
+pub fn strip_source(path: &str, text: &str, mode: StripMode) -> StrippedSource {
+    let syntax = classify_syntax(path);
+    let zones = lex_zones(text, syntax);
+    let bytes = text.as_bytes();
+    let mut kept = Vec::with_capacity(bytes.len());
+    let mut stripped_only = Vec::with_capacity(bytes.len());
+    for (&byte, &zone) in bytes.iter().zip(&zones) {
+        if byte == b'\n' || byte == b'\r' {
+            kept.push(byte);
+            stripped_only.push(byte);
+            continue;
+        }
+        let keep = match mode {
+            StripMode::CodeOnly => zone == Zone::Code,
+            StripMode::CodeAndStrings => matches!(zone, Zone::Code | Zone::Str),
+        };
+        if keep {
+            kept.push(byte);
+            stripped_only.push(b' ');
+        } else {
+            kept.push(b' ');
+            stripped_only.push(byte);
+        }
+    }
+    StrippedSource {
+        syntax,
+        zones,
+        kept: String::from_utf8(kept).unwrap_or_default(),
+        stripped_only: String::from_utf8(stripped_only).unwrap_or_default(),
     }
 }

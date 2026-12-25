@@ -34,7 +34,7 @@ pub fn detect_language(path: &str) -> Option<&'static str> {
         "cs" => "csharp",
         "java" => "java",
         "c" | "h" => "c",
-        "cc" | "cpp" | "cxx" | "hpp" | "hxx" => "cpp",
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" | "inl" | "ipp" => "cpp",
         "kt" | "kts" => "kotlin",
         "swift" => "swift",
         "php" => "php",

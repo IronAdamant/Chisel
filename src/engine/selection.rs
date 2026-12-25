@@ -1040,7 +1040,13 @@ impl Engine {
             .filter_map(|r| r.get("file_path").and_then(|v| v.as_str()))
             .filter(|f| !f.is_empty())
             .collect();
-        let assessment = crate::risk_tier::assess_diff(&inputs, impacted_test_files.len(), run);
+        let mut assessment = crate::risk_tier::assess_diff(&inputs, impacted_test_files.len(), run);
+        crate::risk_tier::apply_limes_signal(
+            &mut assessment,
+            self.diff_tcb_added,
+            self.diff_limes_source.as_deref(),
+        );
+        let denominator = self.diff_denominator.take();
 
         let mut out: Vec<(crate::json::SharedStr, Value)> = Vec::new();
         out.push((
@@ -1157,6 +1163,16 @@ impl Engine {
             out.push((
                 "tool_ledger".into(),
                 crate::gate_checks::ledger_to_value(&ledger),
+            ));
+        }
+        if let Some(denom) = denominator {
+            let denom_val = crate::warm::velum_json_to_value(&denom.to_json());
+            if let Some(d) = denom_val.get("denominator") {
+                out.push(("denominator".into(), d.clone()));
+            }
+            out.push((
+                "subprocess_exit_code".into(),
+                Value::Int(i64::from(denom.subprocess_exit_code)),
             ));
         }
         out

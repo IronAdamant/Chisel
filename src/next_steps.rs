@@ -26,14 +26,17 @@ pub fn compute_next_steps(tool_name: &str, result: &Value) -> Vec<Value> {
                 "Populate analysis data",
             )];
         }
-        if matches!(status, "auto_queued" | "building" | "running" | "queued") {
+        if matches!(
+            status,
+            "auto_queued" | "building" | "indexing" | "running" | "queued"
+        ) {
             if let Some(id) = result.get("job_id").and_then(|v| v.as_str()) {
                 let mut steps = vec![tool_step(
                     "job_status",
                     Value::object(vec![("job_id".into(), Value::String(id.into()))]),
                     "Waits until the job ends and returns its result; call it once, do not poll",
                 )];
-                if status == "building" {
+                if matches!(status, "building" | "indexing") {
                     steps.push(tool_step(
                         tool_name,
                         Value::object(vec![]),

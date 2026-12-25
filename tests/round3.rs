@@ -288,7 +288,7 @@ fn a_read_tool_on_a_project_never_analysed_analyses_it_first() {
 }
 
 #[test]
-fn a_first_analysis_still_running_is_an_error_naming_the_job_and_job_status_waits_for_it() {
+fn a_first_analysis_still_running_returns_non_error_indexing_and_job_status_waits_for_it() {
     let dir = repo();
     let store = scratch("store");
     let store_arg = store.to_string_lossy().to_string();
@@ -301,18 +301,20 @@ fn a_first_analysis_still_running_is_an_error_naming_the_job_and_job_status_wait
             ("MEM_HARNESS_TOOL_PREFIX", "chisel_"),
         ],
     );
-    let (building, steps, is_error) =
+    let (indexing, steps, is_error) =
         server.call("suggest_tests", r#"{"file_path":"src/geom.rs"}"#);
     assert!(
-        is_error,
-        "no answer yet is not an empty answer: {building:?}"
+        !is_error,
+        "cold-start indexing must return a structured non-error envelope: {indexing:?}"
     );
-    assert_eq!(s(&building, "status"), "building", "{building:?}");
-    let job = s(&building, "job_id").to_string();
-    assert!(job.starts_with("job-"), "{building:?}");
+    assert_eq!(s(&indexing, "status"), "indexing", "{indexing:?}");
+    assert_eq!(s(&indexing, "health"), "INDEXING", "{indexing:?}");
+    assert!(!s(&indexing, "progress").is_empty(), "{indexing:?}");
+    let job = s(&indexing, "job_id").to_string();
+    assert!(job.starts_with("job-"), "{indexing:?}");
     assert!(
-        s(&building, "summary").contains(&format!("Call chisel_job_status with job_id {job}")),
-        "{building:?}"
+        s(&indexing, "summary").contains(&format!("Call chisel_job_status with job_id {job}")),
+        "{indexing:?}"
     );
     assert_eq!(s(&steps[0], "tool"), "chisel_job_status", "{steps:?}");
     // waitSeconds 0 reads progress at once.
@@ -586,10 +588,16 @@ fn ready_reads_counters_and_says_what_to_do() {
         s(&behind, "summary").contains("1 commit behind, the next read call brings it up to date"),
         "{behind:?}"
     );
-    // A snapshot that cannot be read is damaged.
+    // A snapshot that cannot be read is damaged (`health: ERROR`, exits 1).
     fs::write(store.join("store"), "not json").unwrap();
-    let damaged = ready(&env);
+    let (d_code, d_out, d_err) = cli(&dir, &["ready", "--json"], &env);
+    assert_eq!(
+        d_code, 1,
+        "damaged store must exit 1: out={d_out} err={d_err}"
+    );
+    let damaged = json_of(&d_out);
     assert_eq!(s(&damaged, "state"), "damaged", "{damaged:?}");
+    assert_eq!(s(&damaged, "health"), "ERROR", "{damaged:?}");
 }
 
 #[test]

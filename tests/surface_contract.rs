@@ -1,10 +1,10 @@
 //! Schema list and next-step hints from the shipped library.
 
 #[test]
-fn tools_list_has_29_tools_and_suggest_schema() {
+fn tools_list_has_34_tools_and_suggest_schema() {
     let list = chisel::schemas::tool_list_json();
     let tools = list.get("tools").and_then(|v| v.as_array()).expect("tools");
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 34);
     let suggest = tools
         .iter()
         .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("suggest_tests"))
@@ -112,7 +112,10 @@ fn tools_list_is_short_and_every_description_is_distinct() {
     // 0.25.0: project_dir on 5 tools, auto_queued and job_status waiting in descriptions (0.7 KB).
     // 0.26.0: readOnlyHint on 22 tools (0.9 KB), waitSeconds, record_result's worktree_root,
     // coupling's branches, and descriptions that lead with the question (about 2.4 KB in all).
-    assert!(text.len() < 18_800, "tools/list is {} bytes", text.len());
+    // 0.29.0+: adds 5 read-only Law G1/G4/G5/G6 gate tools (`suppress_scan`, `runner_gate`,
+    // `verify_citation`, `bijection_diff`, `check_presence`) and shared `project_root`/`wait_ms`
+    // + Limes hook args on `diff_impact`.
+    assert!(text.len() < 24_000, "tools/list is {} bytes", text.len());
     let tools = list.get("tools").and_then(|v| v.as_array()).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for tool in tools {

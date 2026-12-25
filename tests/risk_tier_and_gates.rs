@@ -166,18 +166,20 @@ fn risk_tier_rules_r0_r1_r2_and_false_positive_guards() {
     let r1_scope = r1_diff.risk_tier.critic_blocking_scope();
     assert_eq!(
         r1_scope
-            .get("block_on_medium_findings")
+            .get("enforce_zero_silent_p2")
             .and_then(|v| v.as_bool()),
         Some(true)
     );
     assert_eq!(
         r1_scope
-            .get("sanitizers_required")
+            .get("enforce_full_sanitizer_matrix")
             .and_then(|v| v.as_bool()),
         Some(false)
     );
     assert_eq!(
-        r1_scope.get("max_fix_rounds").and_then(|v| v.as_i64()),
+        r1_scope
+            .get("max_remediation_cycles")
+            .and_then(|v| v.as_i64()),
         Some(2)
     );
 
@@ -217,15 +219,42 @@ fn risk_tier_rules_r0_r1_r2_and_false_positive_guards() {
     let r2_scope = RiskTier::R2.critic_blocking_scope();
     assert_eq!(
         r2_scope
-            .get("sanitizers_required")
+            .get("enforce_full_sanitizer_matrix")
             .and_then(|v| v.as_bool()),
         Some(true)
     );
     assert_eq!(
         r2_scope
-            .get("gate_redteam_required")
+            .get("enforce_adversarial_gate_redteam")
             .and_then(|v| v.as_bool()),
         Some(true)
+    );
+    let r3_scope = RiskTier::R3.critic_blocking_scope();
+    assert_eq!(RiskTier::parse("R3"), Some(RiskTier::R3));
+    assert_eq!(RiskTier::R3.as_str(), "R3");
+    assert_eq!(
+        r3_scope
+            .get("enforce_full_sanitizer_matrix")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        r3_scope
+            .get("enforce_adversarial_gate_redteam")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        r3_scope
+            .get("enforce_zero_silent_p2")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        r3_scope
+            .get("max_remediation_cycles")
+            .and_then(|v| v.as_i64()),
+        Some(2)
     );
 }
 

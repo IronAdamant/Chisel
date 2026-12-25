@@ -464,6 +464,12 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("serve-mcp", "serve-mcp", "Stdio MCP. Accepts newline-delimited JSON and Content-Length framing. Inside a linked git worktree\n  (no --project-dir) it answers for that worktree from the main checkout's snapshot. With no\n  CHISEL_PROJECT_DIR or --project-dir the project is the git root of the working directory; outside\n  a repository every call must pass project_dir. analyze and update block until done (waitSeconds\n  for an early job_id); job_status waits until a job ends."),
     ("ready", "ready [--json]", "Can Chisel answer here now? One line: ready, state (ready, empty, missing, building, damaged),\n  counts, behind_commits and analysed_at. Reads counters only; exits 0."),
     ("warning-ceiling", "warning-ceiling [--scope NAME] [--count N] [--json]", "Monotonic warning burn-down gate: initializes ceiling if absent, ratchets down on reduction,\n  and exits 1 when observed warnings exceed the prior ceiling (reads stdin if --count omitted)."),
+    ("warm", "warm [--wait-ms N] [--force] [--json]", "Fast incremental pre-warm (update if snapshot exists, analyze if new); respects --wait-ms."),
+    ("suppress-scan", "suppress-scan [--corpus] [--json]", "Law G1 whole-corpus pre-AST raw UTF-8 suppression scan over Law G4 file union + signed allowlist."),
+    ("runner-gate", "runner-gate [--staged | --corpus] [--write-receipt PATH] [--json]", "Law G1/G4 canonical runner gate banning default-off offline audit toggles, CLI waivers, and shadow-copy patches."),
+    ("verify-citation", "verify-citation (--citation SPEC | --test FILE::SYM --target FILE::SYM) [--receipt PATH] [--write-receipt PATH] [--json]", "Law G5 3-link conjunctive proof-citation verifier writing git-tree-stamped receipts for Adsertio."),
+    ("bijection-diff", "bijection-diff --ref PATH --target PATH [--normalize-names] [--json]", "Law G5 1-to-1 constant, enum discriminant, default initializer, and state-reset bijection checker."),
+    ("check-presence", "check-presence --files PATH... --require EXPR... [--mode code-only|code-and-strings] [--json]", "Law G6 comment-and-string-stripped positive presence checker reporting ignored decoys."),
     ("help", "help [COMMAND]", "The command list, or one command's flags."),
 ];
 

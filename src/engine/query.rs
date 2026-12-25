@@ -39,17 +39,22 @@ fn live_branch_arg(args: &Value) -> Option<Option<Vec<String>>> {
     }
 }
 
-/// `waitSeconds` (whole or fractional seconds, at most the job time limit).
+/// `waitSeconds` (whole or fractional seconds, safely clamped to `0..=job_wait_cap()`).
 fn wait_seconds(args: &Value) -> Option<std::time::Duration> {
     let secs = args
         .get("waitSeconds")
         .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)))?;
-    Some(std::time::Duration::from_secs_f64(secs.max(0.0)).min(job_wait_cap()))
+    if !secs.is_finite() || secs <= 0.0 {
+        return Some(std::time::Duration::ZERO);
+    }
+    let cap = job_wait_cap();
+    let clamped = secs.min(cap.as_secs_f64());
+    Some(std::time::Duration::from_secs_f64(clamped).min(cap))
 }
 
 /// The longest `job_status` waits: the job's time limit and a minute for it to notice.
 fn job_wait_cap() -> std::time::Duration {
-    job_time_limit() + std::time::Duration::from_secs(60)
+    job_time_limit().saturating_add(std::time::Duration::from_secs(60))
 }
 
 fn cross_edge_key(edge: &Value) -> String {
@@ -736,6 +741,11 @@ impl Engine {
             .cloned()
             .collect();
         self.diff_sections = all_functions.clone();
+        self.diff_denominator =
+            crate::corpus_guard::collect_git_union_checked(&self.project_dir, self.allow_home_root)
+                .ok()
+                .map(|u| u.accounting);
+        let canon_root = crate::velum::root::strip_verbatim_prefix(&self.project_dir);
         let known: BTreeSet<String> = self
             .store
             .array("file_hashes")
@@ -751,7 +761,9 @@ impl Engine {
         let mut changed: Vec<String> = diff_files
             .into_iter()
             .filter(|p| extract::path_has_code_extension(p))
-            .filter(|p| known.contains(p) || self.project_dir.join(p).exists())
+            .filter(|p| {
+                known.contains(p) || !crate::corpus_guard::is_unsafe_or_reparse_rel(&canon_root, p)
+            })
             .chain(untracked_code.iter().cloned())
             .collect();
         changed.sort();
@@ -2589,9 +2601,13 @@ impl Engine {
             .filter(|p| extract::path_has_code_extension(p))
             .collect();
         // A file deleted since the base is not missing from a shard; it is left out.
+        let canon_root = crate::velum::root::strip_verbatim_prefix(&self.project_dir);
         let mut changed: Vec<String> = diff_files
             .into_iter()
-            .filter(|p| extract::path_has_code_extension(p) && self.project_dir.join(p).exists())
+            .filter(|p| {
+                extract::path_has_code_extension(p)
+                    && !crate::corpus_guard::is_unsafe_or_reparse_rel(&canon_root, p)
+            })
             .chain(untracked_code.iter().cloned())
             .collect();
         changed.sort();
@@ -2908,19 +2924,44 @@ impl Engine {
         self.has_data() || store::meta_get(&self.store.doc, "analyzer_version").is_some()
     }
 
-    /// How long a read tool waits for the first analyze before answering `building` with the job
-    /// (`CHISEL_MCP_WAIT_SECS`, default 90 s). The CLI analyses inline.
-    pub(super) fn first_use_wait(&self) -> std::time::Duration {
-        let secs = std::env::var("CHISEL_MCP_WAIT_SECS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(90);
-        std::time::Duration::from_secs(secs)
+    /// How long a read tool waits for the first analyze before returning structured non-error
+    /// `status: "indexing"` (`wait_ms`, `CHISEL_MCP_WAIT_MS`, `CHISEL_MCP_WAIT_SECS`, default 5000 ms).
+    pub(super) fn first_use_wait(&self, args: &Value) -> std::time::Duration {
+        let cap = job_wait_cap();
+        let cap_ms = cap.as_millis().min(u64::MAX as u128) as u64;
+        if let Some(val) = args.get("wait_ms") {
+            let ms = if let Some(i) = val.as_i64() {
+                Some(i.max(0) as u64)
+            } else {
+                val.as_f64().map(|f| {
+                    if !f.is_finite() || f <= 0.0 {
+                        0
+                    } else {
+                        f.min(cap_ms as f64) as u64
+                    }
+                })
+            };
+            if let Some(ms) = ms {
+                return std::time::Duration::from_millis(ms.min(cap_ms));
+            }
+        }
+        if let Ok(ms) = std::env::var("CHISEL_MCP_WAIT_MS") {
+            if let Ok(parsed) = ms.trim().parse::<u64>() {
+                return std::time::Duration::from_millis(parsed.min(cap_ms));
+            }
+        }
+        if let Ok(secs) = std::env::var("CHISEL_MCP_WAIT_SECS") {
+            if let Ok(parsed) = secs.trim().parse::<u64>() {
+                return std::time::Duration::from_secs(parsed.min(cap.as_secs()));
+            }
+        }
+        std::time::Duration::from_millis(5000)
     }
 
     /// A read tool on a project never analysed: analyse it first. `None` when there is nothing to
-    /// do or the analysis finished (the call then answers, with `analyzed_first`); otherwise the
-    /// answer to give instead: `building` with the job, or the error the analysis hit.
+    /// do or the analysis finished (the call then answers, with `analyzed_first`); otherwise
+    /// returns structured non-error `{"status": "indexing", "health": "INDEXING", ...}` (or an
+    /// actual error if analysis failed).
     fn first_use(&mut self, name: &str, args: &Value) -> Option<Value> {
         if !FIRST_USE_TOOLS.contains(&name)
             || !self.shards.is_empty()
@@ -2942,7 +2983,7 @@ impl Engine {
         let reply = if self.inline_jobs || self.call_budget.is_none() {
             self.analyze()
         } else {
-            let wait = self.first_use_wait();
+            let wait = self.first_use_wait(args);
             self.run_bounded("analyze", wait)
         };
         let analyze = self.tool_name("analyze");
@@ -2957,13 +2998,23 @@ impl Engine {
                 Some("queued" | "running") => {
                     let id = v.get("job_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
                     let pct = v.get("progress_pct").and_then(|p| p.as_i64()).unwrap_or(0);
+                    let elapsed = begun.elapsed().as_secs();
                     let job_status = self.tool_name("job_status");
                     Some(Value::object(vec![
-                        ("status".into(), Value::String("building".into())),
-                        ("summary".into(), Value::String(format!("Chisel is analysing this project for the first time (job {id}, started: about 30 s; ask again in 30 s; {pct}% after {} s); nothing is indexed yet, so there is no answer. Call {job_status} with job_id {id} once it ends, then {again} again.", begun.elapsed().as_secs()))),
-                        ("job_id".into(), Value::String(id)),
+                        ("status".into(), Value::String("indexing".into())),
+                        (
+                            "health".into(),
+                            Value::String(crate::velum::health::HealthState::Indexing.as_str().into()),
+                        ),
+                        ("tool".into(), Value::String("chisel".into())),
+                        ("job_id".into(), Value::String(id.clone())),
                         ("kind".into(), Value::String("analyze".into())),
+                        (
+                            "progress".into(),
+                            Value::String(format!("{pct}% (elapsed {elapsed} s)")),
+                        ),
                         ("progress_pct".into(), Value::Int(pct)),
+                        ("summary".into(), Value::String(format!("Chisel is analysing this project for the first time (job {id}, {pct}% after {elapsed} s); Call {job_status} with job_id {id} once it ends, then {again} again."))),
                     ]))
                 }
                 Some("error" | "git_error" | "failed" | "cancelled") => Some(v),
@@ -3118,6 +3169,47 @@ impl Engine {
             .get("verbose")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        self.diff_denominator = None;
+        self.diff_tcb_added = args
+            .get("tcb_added_in_diff")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n > 0)
+            .map(|n| n as u64)
+            .unwrap_or(0);
+        self.diff_limes_source = None;
+        if let Some(limes_val) = args.get("limes_receipt") {
+            if let Some(path_str) = limes_val.as_str().filter(|s| !s.trim().is_empty()) {
+                let full = crate::allowlist_sig::resolve_contained_read(
+                    &self.project_dir,
+                    path_str,
+                    "limes_receipt",
+                )?;
+                let raw = fs::read_to_string(&full)
+                    .map_err(|e| format!("limes_receipt: read failed: {e}"))?;
+                let doc = crate::json::parse(&raw)
+                    .map_err(|e| format!("limes_receipt: invalid JSON: {e}"))?;
+                let added = crate::risk_tier::extract_limes_added_in_diff(&doc);
+                if added > 0 {
+                    self.diff_tcb_added = self.diff_tcb_added.max(added);
+                    self.diff_limes_source = Some(path_str.to_string());
+                }
+            } else {
+                let added = crate::risk_tier::extract_limes_added_in_diff(limes_val);
+                if added > 0 {
+                    self.diff_tcb_added = self.diff_tcb_added.max(added);
+                    self.diff_limes_source = Some("limes_receipt".to_string());
+                }
+            }
+        }
+        if let Some(gate_res) = crate::cli_gates::try_dispatch_mcp(
+            name,
+            &self.project_dir,
+            self.store.dir(),
+            self.allow_home_root,
+            args,
+        ) {
+            return gate_res;
+        }
         self.diff_limit = args
             .get("limit")
             .and_then(|v| v.as_i64())
@@ -3860,16 +3952,9 @@ impl Engine {
                 .filter(|l| !l.is_empty())
                 .collect();
             if let Some(path) = checked_out.get(branch) {
-                let out = std::process::Command::new("git")
-                    .env("GIT_OPTIONAL_LOCKS", "0")
-                    .args([
-                        "--no-optional-locks",
-                        "diff",
-                        "--name-only",
-                        "--no-renames",
-                        "HEAD",
-                        "--",
-                    ])
+                let mut cmd = crate::git::safe_git_command_for_repo(Some(Path::new(path)), true);
+                let out = cmd
+                    .args(["diff", "--name-only", "--no-renames", "HEAD", "--"])
                     .current_dir(path)
                     .output();
                 if let Ok(out) = out {

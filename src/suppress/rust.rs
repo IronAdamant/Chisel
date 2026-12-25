@@ -2,6 +2,7 @@
 
 use super::lang::Hit;
 use super::lex::{find_all, ident_at, is_ident, skip_trivia, skip_ws, Lexed, Zone};
+use super::rust_macro::rust_macro_attr_hits;
 use super::Kind;
 
 /// A Rust attribute's content: the text between `[` and its `]`, with comments and the insides
@@ -93,19 +94,139 @@ fn has_reason(code: &str, raw: &str) -> bool {
         })
 }
 
-/// What one attribute item is: `ignore`, `allow(...)`, `expect(...)`, or `cfg_attr(cond, items)`.
-fn rust_attr_item(code: &str, raw: &str, out: &mut Vec<(Kind, bool)>) {
+/// Read an attribute identifier at the start of `b`, stripping Rust's `r#` raw-ident prefix
+/// (and optional `core::`/`std::` prelude paths) so `#[r#ignore]`, `#[r#allow]`, and
+/// `#[r#cfg_attr]` are normalized identically to plain identifiers.
+fn rust_attr_ident(b: &[u8]) -> (&[u8], usize) {
+    let mut pos = 0usize;
+    let mut last_name: &[u8] = b"";
+    loop {
+        let p = skip_ws(b, pos);
+        let raw_start = if b.get(p..p + 2) == Some(b"r#") {
+            p + 2
+        } else {
+            p
+        };
+        let name = ident_at(b, raw_start);
+        if name.is_empty() {
+            return (last_name, pos);
+        }
+        last_name = name;
+        pos = raw_start + name.len();
+        let after = skip_ws(b, pos);
+        if b.get(after..after + 2) == Some(b"::") {
+            pos = after + 2;
+            continue;
+        }
+        return (last_name, pos);
+    }
+}
+
+/// Split top-level comma-separated arguments inside a balanced `(...)` slice.
+fn split_top_level_args(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (idx, byte) in s.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                let part = s[start..idx].trim();
+                if !part.is_empty() {
+                    out.push(part);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+/// Evaluate compile-time-constant `#[cfg(...)]` predicates (`false`, `true`, `any()`,
+/// `all()`, `not(...)`). Returns `Some(false)` for unconditionally disabled predicates
+/// (`#[cfg(any())]`, `#[cfg(false)]`, `#[cfg(not(all()))]`, `#[cfg(not(true))]`, or
+/// nesting deeper than 16 which fails closed).
+fn eval_cfg_const(expr: &str, depth: usize) -> Option<bool> {
+    if depth > 16 {
+        return Some(false);
+    }
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let b = trimmed.as_bytes();
+    let (name, after_name) = rust_attr_ident(b);
+    let rest = trimmed[after_name..].trim();
+    match name {
+        b"false" if rest.is_empty() => Some(false),
+        b"true" if rest.is_empty() => Some(true),
+        b"any" | b"all" | b"not" if rest.starts_with('(') && rest.ends_with(')') => {
+            let inner = &rest[1..rest.len() - 1];
+            let args = split_top_level_args(inner);
+            match name {
+                b"any" => {
+                    if args.is_empty() {
+                        return Some(false);
+                    }
+                    let mut all_false = true;
+                    for a in args {
+                        match eval_cfg_const(a, depth + 1) {
+                            Some(true) => return Some(true),
+                            Some(false) => {}
+                            None => all_false = false,
+                        }
+                    }
+                    all_false.then_some(false)
+                }
+                b"all" => {
+                    if args.is_empty() {
+                        return Some(true);
+                    }
+                    let mut all_true = true;
+                    for a in args {
+                        match eval_cfg_const(a, depth + 1) {
+                            Some(false) => return Some(false),
+                            Some(true) => {}
+                            None => all_true = false,
+                        }
+                    }
+                    all_true.then_some(true)
+                }
+                b"not" if args.len() == 1 => eval_cfg_const(args[0], depth + 1).map(|v| !v),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What one attribute item is: `ignore`, `allow(...)`, `expect(...)`, `cfg(<always-false>)`,
+/// or `cfg_attr(cond, items)` (all tolerating `r#` raw identifiers).
+pub(super) fn rust_attr_item(code: &str, raw: &str, out: &mut Vec<(Kind, bool)>) {
     let lead = code.len() - code.trim_start().len();
     let (code, raw) = (&code[lead..], raw.get(lead..).unwrap_or(""));
     let b = code.as_bytes();
-    let name = ident_at(b, 0);
-    let after = skip_ws(b, name.len());
+    let (name, after_ident) = rust_attr_ident(b);
+    let after = skip_ws(b, after_ident);
     match name {
         b"ignore" if matches!(b.get(after), None | Some(b'=' | b'(')) => {
             out.push((Kind::TestSkip, false));
         }
         b"allow" | b"expect" if b.get(after) == Some(&b'(') => {
             out.push((Kind::LintAllow, has_reason(code, raw)));
+        }
+        b"cfg" if b.get(after) == Some(&b'(') => {
+            let inner_end = code.rfind(')').unwrap_or(code.len());
+            if inner_end > after + 1
+                && eval_cfg_const(&code[after + 1..inner_end], 0) == Some(false)
+            {
+                out.push((Kind::TestSkip, false));
+            }
         }
         b"cfg_attr" if b.get(after) == Some(&b'(') => {
             let inner_end = code.rfind(')').unwrap_or(code.len());
@@ -133,6 +254,39 @@ fn rust_attr_item(code: &str, raw: &str, out: &mut Vec<(Kind, bool)>) {
     }
 }
 
+/// Blank comments and string-literal interiors inside `open..end`, keeping outer `"` quotes
+/// so `has_reason` still sees string boundaries accurately.
+pub(super) fn code_view_span(lx: &Lexed<'_>, open: usize, end: usize) -> Option<(String, String)> {
+    let raw = lx.text.get(open..end)?.to_string();
+    let mut code = vec![b' '; raw.len()];
+    let mut i = 0;
+    while i < raw.len() {
+        match lx.zone(open + i) {
+            Zone::Code => {
+                code[i] = raw.as_bytes()[i];
+                i += 1;
+            }
+            Zone::Str => {
+                let start = i;
+                while i < raw.len() && lx.zone(open + i) == Zone::Str {
+                    i += 1;
+                }
+                let slice = &raw.as_bytes()[start..i];
+                if let Some(first_q) = slice.iter().position(|c| *c == b'"') {
+                    code[start + first_q] = b'"';
+                    if let Some(last_q) = slice.iter().rposition(|c| *c == b'"') {
+                        if last_q > first_q {
+                            code[start + last_q] = b'"';
+                        }
+                    }
+                }
+            }
+            Zone::Comment => i += 1,
+        }
+    }
+    Some((String::from_utf8(code).unwrap_or_default(), raw))
+}
+
 pub(super) fn rust_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
     let (from, to) = lx.line_span(line);
     for at in find_all(lx.text, from, to, "#", false) {
@@ -154,6 +308,7 @@ pub(super) fn rust_hits(lx: &Lexed<'_>, line: usize, out: &mut Vec<Hit>) {
             });
         }
     }
+    rust_macro_attr_hits(lx, line, out);
 }
 
 /// Rust attributes (`TestSkip` or bare `LintAllow`) whose `[...]` span overlaps the changed

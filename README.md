@@ -108,7 +108,7 @@ With `--json`, branch on `status`: `error` and `git_error` exit 1, usage errors 
 
 ### MCP tools
 
-Chisel exposes **29 MCP tools** across **6 groups** (**22 read-only** tools carrying `readOnlyHint: true`; **21 exposed** in the default Mem-Harness profile with `locks`, `start_job`, and `optimize_storage` disabled).
+Chisel exposes **34 MCP tools** across **7 groups** (**27 read-only** tools carrying `readOnlyHint: true`; **26 exposed** in the default Mem-Harness profile with `locks`, `start_job`, and `optimize_storage` disabled).
 
 | Tool | Answers |
 |---|---|
@@ -122,6 +122,8 @@ Chisel exposes **29 MCP tools** across **6 groups** (**22 read-only** tools carr
 | `record_result`, `stats`, `optimize_storage` | Record test outcomes (git `tree`, `dirty`, OS, Adsertio `evidence` pointer, auto-issue open/close/flaky), inspect counts / `not_passed_since` / `not_run_on`, compact snapshot. |
 | `issues`, `issue`, `trace` | Open/flaky failures classified into 5 deterministic failure classes with `next_role` routing, ranked suspects, and fix history. |
 | `acquire_file_lock` (+ 5 lock tools) | Advisory locks with `purpose` notes so parallel agents coordinate edits. |
+| `suppress_scan`, `runner_gate` | Law G1/G2/G4 whole-corpus pre-AST suppression scan, default-off offline audit gate / CLI waiver / shadow-copy checks, and hardcoded `.sigillum/allowlist.json` verification. |
+| `verify_citation`, `bijection_diff`, `check_presence` | Law G5 3-link conjunctive proof-citation verification (with git-tree-stamped receipt) + 1-to-1 constant/enum/initializer bijection diff; Law G6 comment-and-string-stripped positive presence checks. |
 
 ### Tool groups
 
@@ -135,6 +137,7 @@ Every MCP tool belongs to one group. `CHISEL_TOOLS` (allowlist, `all` allowed) a
 | `maintenance` | `start_job`, `optimize_storage` | none |
 | `locks` | `acquire_file_lock`, `release_file_lock`, `refresh_file_lock`, `check_file_lock`, `check_locks`, `list_file_locks` | Trammel step claims, CoordinationHub leases |
 | `issues` | `issues`, `issue`, `trace` | none |
+| `gates` | `suppress_scan`, `runner_gate`, `verify_citation`, `bijection_diff`, `check_presence` | none |
 
 ```json
 "env": {"CHISEL_DISABLE": "locks,history"}

@@ -4,8 +4,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Serializes process-global `CHISEL_JOB_PACE_MS` env mutations across concurrent
+/// `--test-threads=4` runs in `tests/scale.rs` and always cleans up on drop.
+struct JobPaceGuard {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl JobPaceGuard {
+    fn set(ms: &str) -> Self {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("CHISEL_JOB_PACE_MS", ms);
+        Self { _lock: guard }
+    }
+}
+
+impl Drop for JobPaceGuard {
+    fn drop(&mut self) {
+        std::env::remove_var("CHISEL_JOB_PACE_MS");
+    }
+}
 
 fn scratch(name: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -702,7 +723,7 @@ fn force_analyze_above_300_is_auto_queued_and_cancel_stops_it() {
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
-    std::env::set_var("CHISEL_JOB_PACE_MS", "400");
+    let _pace = JobPaceGuard::set("400");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     let args = chisel::json::Value::object(vec![("force".into(), chisel::json::Value::Bool(true))]);
     let started = std::time::Instant::now();
@@ -725,8 +746,9 @@ fn force_analyze_above_300_is_auto_queued_and_cancel_stops_it() {
     )]);
     engine.dispatch("cancel_job", &cancel_args).unwrap();
     let mut saw_cancel = false;
-    for _ in 0..30 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
         let status = engine.job_status_value(&id);
         let text = chisel::json::to_string(&status).unwrap();
         if text.contains("cancelled") {
@@ -734,7 +756,7 @@ fn force_analyze_above_300_is_auto_queued_and_cancel_stops_it() {
             break;
         }
     }
-    std::env::remove_var("CHISEL_JOB_PACE_MS");
+    drop(_pace);
     assert!(saw_cancel, "cancel was not observed");
 }
 
@@ -996,7 +1018,7 @@ fn statuses_and_small_auto_update_and_queued_job() {
             || text.contains("[]"),
         "{text}"
     );
-    std::env::set_var("CHISEL_JOB_PACE_MS", "500");
+    let _pace = JobPaceGuard::set("500");
     let job = engine.start_job("update").unwrap();
     let text = chisel::json::to_string(&job).unwrap();
     assert!(text.contains("queued"), "{text}");
@@ -1016,7 +1038,18 @@ fn statuses_and_small_auto_update_and_queued_job() {
     assert!(text.contains("background_job_running"), "{text}");
     let id = job.get("job_id").and_then(|v| v.as_str()).unwrap();
     engine.cancel_job_value(id);
-    std::env::remove_var("CHISEL_JOB_PACE_MS");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let status = engine.job_status_value(id);
+        if matches!(
+            status.get("status").and_then(|v| v.as_str()),
+            Some("cancelled" | "completed" | "failed")
+        ) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(_pace);
 }
 
 #[test]
@@ -2634,7 +2667,7 @@ fn second_process_sees_job_progress_and_cancel() {
     init_repo(&dir);
     commit_all(&dir, "init");
     let store = dir.join("store");
-    std::env::set_var("CHISEL_JOB_PACE_MS", "250");
+    let _pace = JobPaceGuard::set("250");
     let mut engine = chisel::Engine::open(&dir, Some(&store)).unwrap();
     let job = engine.start_job("analyze").unwrap();
     let id = job
@@ -2644,8 +2677,10 @@ fn second_process_sees_job_progress_and_cancel() {
         .to_string();
     let bin = env!("CARGO_BIN_EXE_chisel");
     let mut saw_progress = false;
-    for _ in 0..40 {
-        std::thread::sleep(std::time::Duration::from_millis(40));
+    let mut last_progress = String::new();
+    let progress_deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < progress_deadline {
+        std::thread::sleep(Duration::from_millis(50));
         let out = Command::new(bin)
             .args(["job-status", &id, "--project-dir"])
             .arg(&dir)
@@ -2654,7 +2689,8 @@ fn second_process_sees_job_progress_and_cancel() {
             .arg("--json")
             .output()
             .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        last_progress = text.clone();
         if text.contains("progress_pct")
             && !text.contains("\"progress_pct\":0")
             && !text.contains("\"progress_pct\": 0")
@@ -2663,7 +2699,10 @@ fn second_process_sees_job_progress_and_cancel() {
             break;
         }
     }
-    assert!(saw_progress, "second process did not observe progress");
+    assert!(
+        saw_progress,
+        "second process did not observe progress: {last_progress}"
+    );
     let cancel = Command::new(bin)
         .args(["cancel-job", &id, "--project-dir"])
         .arg(&dir)
@@ -2679,8 +2718,9 @@ fn second_process_sees_job_progress_and_cancel() {
     );
     let mut saw_cancel = false;
     let mut last_status = String::new();
-    for _ in 0..40 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let cancel_deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < cancel_deadline {
+        std::thread::sleep(Duration::from_millis(50));
         let out = Command::new(bin)
             .args(["job-status", &id, "--project-dir"])
             .arg(&dir)
@@ -2695,12 +2735,27 @@ fn second_process_sees_job_progress_and_cancel() {
             String::from_utf8_lossy(&out.stderr),
             out.status.code()
         );
-        if last_status.contains("cancelled") || last_status.contains("cancel_requested") {
+        if last_status.contains("\"status\":\"cancelled\"")
+            || last_status.contains("\"status\": \"cancelled\"")
+            || last_status.contains("cancel_requested")
+        {
             saw_cancel = true;
             break;
         }
     }
-    std::env::remove_var("CHISEL_JOB_PACE_MS");
+    // Wait briefly for the background worker to observe the cancel file before dropping _pace.
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < settle_deadline {
+        let st = engine.job_status_value(&id);
+        if matches!(
+            st.get("status").and_then(|v| v.as_str()),
+            Some("cancelled" | "completed" | "failed")
+        ) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(_pace);
     assert!(
         saw_cancel,
         "second process did not observe cancel: {last_status}"

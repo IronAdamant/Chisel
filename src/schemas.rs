@@ -3,7 +3,7 @@
 
 use crate::json::{self, Value};
 
-pub const TOOL_NAMES: [&str; 29] = [
+pub const TOOL_NAMES: [&str; 34] = [
     "analyze",
     "impact",
     "suggest_tests",
@@ -33,12 +33,17 @@ pub const TOOL_NAMES: [&str; 29] = [
     "issues",
     "issue",
     "trace",
+    "suppress_scan",
+    "runner_gate",
+    "verify_citation",
+    "bijection_diff",
+    "check_presence",
 ];
 
 /// Tools that change nothing outside Chisel's own rebuildable snapshot (an analysis, a cache, a
 /// read): `tools/list` marks them `annotations.readOnlyHint`. Recording results, starting or
 /// cancelling jobs, rewriting storage and the locks are not.
-pub const READ_ONLY: [&str; 22] = [
+pub const READ_ONLY: [&str; 27] = [
     "analyze",
     "update",
     "diff_impact",
@@ -61,6 +66,11 @@ pub const READ_ONLY: [&str; 22] = [
     "issues",
     "issue",
     "trace",
+    "suppress_scan",
+    "runner_gate",
+    "verify_citation",
+    "bijection_diff",
+    "check_presence",
 ];
 
 pub fn tool_list_json() -> Value {

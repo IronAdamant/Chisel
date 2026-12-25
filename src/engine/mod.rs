@@ -49,14 +49,19 @@ pub(crate) struct LiveJob {
     started: std::time::Instant,
 }
 
+/// Upper cap on `CHISEL_JOB_TIME_LIMIT_SECS` (7 days) so `Duration` / `Instant` arithmetic
+/// can never overflow even if a caller passes `u64::MAX`.
+pub(crate) const MAX_JOB_TIME_LIMIT_SECS: u64 = 7 * 86_400;
+
 /// The longest one `analyze` or `update` job may run (`CHISEL_JOB_TIME_LIMIT_SECS`, default six
-/// hours). Past it the job stops between files and ends `failed`, naming the limit.
+/// hours, capped at 7 days). Past it the job stops between files and ends `failed`, naming the limit.
 pub(crate) fn job_time_limit() -> std::time::Duration {
     let secs = std::env::var("CHISEL_JOB_TIME_LIMIT_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|n| *n > 0)
-        .unwrap_or(6 * 3600);
+        .unwrap_or(6 * 3600)
+        .min(MAX_JOB_TIME_LIMIT_SECS);
     std::time::Duration::from_secs(secs)
 }
 
@@ -155,15 +160,61 @@ pub(crate) fn parse_shard_spec(spec: &str, project: &Path) -> Vec<(String, Strin
         };
         if let Some(base) = prefix.strip_suffix("/*") {
             let base = base.trim_matches('/');
+            let Ok(canon_proj_raw) = fs::canonicalize(project) else {
+                continue;
+            };
+            let canon_project = crate::velum::root::strip_verbatim_prefix(&canon_proj_raw);
             let dir = if base.is_empty() {
-                project.to_path_buf()
+                canon_project.clone()
             } else {
-                project.join(base)
+                if base.contains('\0')
+                    || base.contains(':')
+                    || Path::new(base)
+                        .components()
+                        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                {
+                    continue;
+                }
+                let joined = canon_project.join(base);
+                if crate::allowlist_sig::reject_reparse_below(&canon_project, &joined, "shard")
+                    .is_err()
+                {
+                    continue;
+                }
+                let Ok(dmeta) = fs::symlink_metadata(&joined) else {
+                    continue;
+                };
+                if crate::os_trust::is_symlink_or_reparse(&dmeta) || !dmeta.is_dir() {
+                    continue;
+                }
+                let Ok(canon_dir) = fs::canonicalize(&joined) else {
+                    continue;
+                };
+                if !crate::corpus_guard::is_within_root(
+                    &crate::velum::root::strip_verbatim_prefix(&canon_dir),
+                    &canon_project,
+                ) {
+                    continue;
+                }
+                joined
             };
             let mut kids = Vec::new();
             if let Ok(rd) = fs::read_dir(&dir) {
                 for ent in rd.flatten() {
-                    if !ent.path().is_dir() {
+                    let path = ent.path();
+                    let Ok(meta) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if crate::os_trust::is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                        continue;
+                    }
+                    let Ok(canon_ent) = fs::canonicalize(&path) else {
+                        continue;
+                    };
+                    if !crate::corpus_guard::is_within_root(
+                        &crate::velum::root::strip_verbatim_prefix(&canon_ent),
+                        &canon_project,
+                    ) {
                         continue;
                     }
                     let child = ent.file_name().to_string_lossy().to_string();
@@ -383,6 +434,14 @@ pub struct Engine {
     diff_base_ref: Option<String>,
     /// `diff_impact`: include verbose audit fields (`verification_contract`, `tool_ledger`).
     diff_verbose: bool,
+    /// `diff_impact`: optional Limes TCB `added_in_diff` signal (Idea 2.2 R2 hook).
+    diff_tcb_added: u64,
+    /// `diff_impact`: optional Limes receipt label for elevation reason.
+    diff_limes_source: Option<String>,
+    /// `diff_impact`: Law G4 working-tree denominator accounting for the latest diff.
+    diff_denominator: Option<crate::velum::git_union::DenominatorAccounting>,
+    /// Allow `$HOME` / filesystem root when explicitly authorized (`allow_home_root: true`).
+    pub allow_home_root: bool,
     /// `diff_impact`: the reply's row cap (`limit`); past it rows are summarised in groups.
     diff_limit: usize,
     /// `auto_update`: refresh inline at or under this many changed files (`auto_update_limit`,
@@ -477,6 +536,10 @@ impl Engine {
             diff_changed_units: BTreeMap::new(),
             diff_base_ref: None,
             diff_verbose: false,
+            diff_tcb_added: 0,
+            diff_limes_source: None,
+            diff_denominator: None,
+            allow_home_root: false,
             diff_limit: DEFAULT_DIFF_LIMIT as usize,
             auto_update_limit: DEFAULT_AUTO_UPDATE_LIMIT,
             diff_since: None,
@@ -1504,8 +1567,12 @@ pub(crate) fn co_changes_of(commits: &[crate::git::Commit], min_count: i64) -> V
 }
 
 pub(crate) fn walk_code(root: &Path) -> Vec<String> {
+    let Ok(canon_root_raw) = fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let canon_root = crate::velum::root::strip_verbatim_prefix(&canon_root_raw);
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![canon_root.clone()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for ent in rd.flatten() {
@@ -1518,10 +1585,27 @@ pub(crate) fn walk_code(root: &Path) -> Vec<String> {
             {
                 continue;
             }
-            if path.is_dir() {
+            // Reject symlinks and Windows NTFS directory junctions/reparse points BEFORE
+            // descending or reading, and enforce canonical containment inside `canon_root`.
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if crate::os_trust::is_symlink_or_reparse(&meta) {
+                continue;
+            }
+            let Ok(canon_raw) = fs::canonicalize(&path) else {
+                continue;
+            };
+            let canon_path = crate::velum::root::strip_verbatim_prefix(&canon_raw);
+            if !crate::corpus_guard::is_within_root(&canon_path, &canon_root) {
+                continue;
+            }
+            if meta.is_dir() {
                 stack.push(path);
-            } else if let Ok(rel) = path.strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
+            } else if meta.is_file() {
+                if let Ok(rel) = path.strip_prefix(&canon_root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
             }
         }
     }

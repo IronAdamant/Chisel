@@ -174,13 +174,16 @@ impl Engine {
         let mut units_by_file: BTreeMap<String, Vec<CodeUnit>> = BTreeMap::new();
         let mut all_units = Vec::new();
         let mut hashed: Vec<HashedFile> = Vec::with_capacity(files.len());
+        let mut last_noted_pct: i64 = -1;
         for (index, rel) in files.iter().enumerate() {
             if let Some(id) = self.active_job.clone() {
                 let pct = ((index as i64) * 100 / (files.len() as i64).max(1)).min(99);
-                // Progress lives in memory (job_status reads it); the snapshot is written only when
-                // the state changes, not once per file.
-                if index == 0 {
+                // Progress lives in memory for fast in-process reads; persist to the snapshot
+                // on entering `running` and at 10% milestones (plus first >0%) so another
+                // process calling `job-status` observes live progress without writing per file.
+                if index == 0 || (last_noted_pct == 0 && pct > 0) || pct >= last_noted_pct + 10 {
                     self.note_job(&id, "running", pct);
+                    last_noted_pct = pct;
                 } else {
                     set_job(&id, "running", pct);
                 }
@@ -1226,6 +1229,7 @@ impl Engine {
                 .unwrap_or_else(|_| walk_code(&self.project_dir))
         };
         files.retain(|p| extract::path_has_code_extension(p) && !p.contains(".chisel/"));
+        files = crate::corpus_guard::filter_contained_rel_paths(&self.project_dir, files);
         if let Some(only) = &self.only_files {
             files.retain(|p| only.contains(p));
         }
@@ -2277,15 +2281,24 @@ impl Engine {
             });
             id
         };
-        self.store.array_mut("jobs").push(Value::object(vec![
-            ("job_id".into(), Value::String(id.clone())),
-            ("status".into(), Value::String("queued".into())),
-            ("kind".into(), Value::String(kind.to_string())),
-            ("progress_pct".into(), Value::Int(0)),
-            ("cancel".into(), Value::Bool(false)),
-            ("started_at".into(), Value::Float(now_secs())),
-        ]));
-        self.store.save()?;
+        let id_for_store = id.clone();
+        let kind_for_store = kind.to_string();
+        let started_at = now_secs();
+        self.store.edit_and_save(|doc| {
+            if doc.get("jobs").and_then(|v| v.as_array()).is_none() {
+                doc.insert("jobs", Value::Array(Vec::new()));
+            }
+            if let Some(rows) = doc.get_mut("jobs").and_then(|v| v.as_array_mut()) {
+                rows.push(Value::object(vec![
+                    ("job_id".into(), Value::String(id_for_store)),
+                    ("status".into(), Value::String("queued".into())),
+                    ("kind".into(), Value::String(kind_for_store)),
+                    ("progress_pct".into(), Value::Int(0)),
+                    ("cancel".into(), Value::Bool(false)),
+                    ("started_at".into(), Value::Float(started_at)),
+                ]));
+            }
+        })?;
         let id_thread = id.clone();
         let (include_ignored, allow_repo_extractor) =
             (self.include_ignored, self.allow_repo_extractor);
@@ -2446,14 +2459,17 @@ impl Engine {
 
     /// `job_status`, after waiting up to `wait` for the job to leave `queued`/`running`.
     pub fn wait_job(&mut self, id: &str, wait: Duration) -> Value {
-        let deadline = std::time::Instant::now() + wait;
+        let bounded = wait.min(Duration::from_secs(MAX_JOB_TIME_LIMIT_SECS + 60));
+        let deadline = std::time::Instant::now()
+            .checked_add(bounded)
+            .or_else(|| std::time::Instant::now().checked_add(Duration::from_secs(600)));
         loop {
             let status = self.job_status_value(id);
             let busy = matches!(
                 status.get("status").and_then(|v| v.as_str()),
                 Some("queued" | "running")
             );
-            if !busy || std::time::Instant::now() >= deadline {
+            if !busy || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                 return status;
             }
             thread::sleep(Duration::from_millis(50));
@@ -2518,80 +2534,108 @@ impl Engine {
     }
 
     pub fn cancel_job_value(&mut self, id: &str) -> Value {
-        let mut known = false;
+        if id.is_empty()
+            || id.contains('/')
+            || id.contains('\\')
+            || id.contains("..")
+            || id.contains('\0')
+        {
+            return Value::object(vec![
+                ("status".into(), Value::String("error".into())),
+                (
+                    "message".into(),
+                    Value::String(format!("unknown job: {id}")),
+                ),
+            ]);
+        }
+        let mut known_live = false;
         if let Ok(mut jobs) = job_lock().lock() {
             if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
                 job.cancel = true;
-                known = true;
+                known_live = true;
             }
-        }
-        let flag = job_cancel_path(self.store.dir(), id);
-        if fs::write(&flag, b"1").is_ok() {
-            known = true;
         }
         self.store.reload().ok();
-        let mut rows = self.store.array("jobs");
-        let mut found = false;
-        for row in rows.iter_mut() {
-            if row.get("job_id").and_then(|v| v.as_str()) == Some(id) {
-                row.insert("cancel", Value::Bool(true));
-                row.insert("status", Value::String("cancel_requested".into()));
-                found = true;
-            }
-        }
-        if found {
-            self.store.doc.insert("jobs", Value::Array(rows));
-            let _ = self.store.save();
-            known = true;
-        }
-        if known {
+        let known_store = self
+            .store
+            .rows("jobs")
+            .iter()
+            .any(|row| row.get("job_id").and_then(|v| v.as_str()) == Some(id));
+        if !known_live && !known_store {
             return Value::object(vec![
-                ("job_id".into(), Value::String(id.into())),
-                ("status".into(), Value::String("cancel_requested".into())),
+                ("status".into(), Value::String("error".into())),
+                (
+                    "message".into(),
+                    Value::String(format!("unknown job: {id}")),
+                ),
             ]);
         }
+        let flag = job_cancel_path(self.store.dir(), id);
+        let _ = fs::write(&flag, b"1");
+        let id_owned = id.to_string();
+        for _ in 0..3 {
+            let res = self.store.edit_and_save(|doc| {
+                if let Some(rows) = doc.get_mut("jobs").and_then(|v| v.as_array_mut()) {
+                    for row in rows.iter_mut() {
+                        if row.get("job_id").and_then(|v| v.as_str()) == Some(id_owned.as_str()) {
+                            row.insert("cancel", Value::Bool(true));
+                            let cur = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                            if matches!(cur, "" | "queued" | "running") {
+                                row.insert("status", Value::String("cancel_requested".into()));
+                            }
+                        }
+                    }
+                }
+            });
+            if res.is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
         Value::object(vec![
-            ("status".into(), Value::String("error".into())),
-            (
-                "message".into(),
-                Value::String(format!("unknown job: {id}")),
-            ),
+            ("job_id".into(), Value::String(id.into())),
+            ("status".into(), Value::String("cancel_requested".into())),
         ])
     }
 
     pub(super) fn note_job(&mut self, id: &str, status: &str, pct: i64) {
-        let status = if job_cancel_path(self.store.dir(), id).exists() {
-            "cancelled"
-        } else {
-            status
-        };
+        let cancel_exists = job_cancel_path(self.store.dir(), id).exists();
+        let status = if cancel_exists { "cancelled" } else { status };
         set_job(id, status, pct);
-        for _ in 0..3 {
-            let mut rows = self.store.array("jobs");
-            let mut found = false;
-            for row in rows.iter_mut() {
-                if row.get("job_id").and_then(|v| v.as_str()) == Some(id) {
-                    row.insert("status", Value::String(status.into()));
-                    row.insert("progress_pct", Value::Int(pct));
-                    if status == "cancelled" || status == "cancel_requested" {
-                        row.insert("cancel", Value::Bool(true));
-                    }
-                    found = true;
+        let id_owned = id.to_string();
+        let status_owned = status.to_string();
+        for _ in 0..5 {
+            let res = self.store.edit_and_save(|doc| {
+                if doc.get("jobs").and_then(|v| v.as_array()).is_none() {
+                    doc.insert("jobs", Value::Array(Vec::new()));
                 }
-            }
-            if !found {
-                rows.push(Value::object(vec![
-                    ("job_id".into(), Value::String(id.into())),
-                    ("status".into(), Value::String(status.into())),
-                    ("kind".into(), Value::String("analyze".into())),
-                    ("progress_pct".into(), Value::Int(pct)),
-                    ("cancel".into(), Value::Bool(status == "cancelled")),
-                ]));
-            }
-            self.store.doc.insert("jobs", Value::Array(rows));
-            if self.store.save().is_ok() {
+                if let Some(rows) = doc.get_mut("jobs").and_then(|v| v.as_array_mut()) {
+                    let mut found = false;
+                    for row in rows.iter_mut() {
+                        if row.get("job_id").and_then(|v| v.as_str()) == Some(id_owned.as_str()) {
+                            row.insert("status", Value::String(status_owned.clone()));
+                            row.insert("progress_pct", Value::Int(pct));
+                            if status_owned == "cancelled" || status_owned == "cancel_requested" {
+                                row.insert("cancel", Value::Bool(true));
+                            }
+                            found = true;
+                        }
+                    }
+                    if !found {
+                        rows.push(Value::object(vec![
+                            ("job_id".into(), Value::String(id_owned.clone())),
+                            ("status".into(), Value::String(status_owned.clone())),
+                            ("kind".into(), Value::String("analyze".into())),
+                            ("progress_pct".into(), Value::Int(pct)),
+                            ("cancel".into(), Value::Bool(status_owned == "cancelled")),
+                        ]));
+                    }
+                }
+            });
+            if res.is_ok() {
                 return;
             }
+            thread::sleep(Duration::from_millis(15));
         }
     }
 

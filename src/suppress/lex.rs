@@ -17,6 +17,8 @@ pub(super) enum Syntax {
     /// Like `CLike`, except backtick strings are raw (backslashes do not escape `` ` ``).
     Go,
     Python,
+    /// PowerShell `<# ... #>` and `#` comments, backtick escapes.
+    PowerShell,
     /// `#` comments: shell, YAML, TOML, Makefile, Ruby.
     Hash,
     /// No comment syntax known: every byte is content.
@@ -55,11 +57,12 @@ pub(super) fn classify(path: &str) -> (Syntax, Family) {
         }
         "go" => return (Syntax::Go, Family::Go),
         "java" | "kt" | "kts" | "scala" | "groovy" => return (Syntax::CLike, Family::Jvm),
-        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "m" | "mm" => {
+        "c" | "h" | "hh" | "cc" | "cpp" | "cxx" | "hpp" | "hxx" | "inl" | "ipp" | "m" | "mm" => {
             return (Syntax::CLike, Family::C)
         }
         "cs" | "swift" | "dart" | "php" => return (Syntax::CLike, Family::Other),
-        "sh" | "bash" | "zsh" | "ksh" | "fish" | "ps1" | "psm1" | "yml" | "yaml" | "mk" => {
+        "ps1" | "psm1" | "psd1" => return (Syntax::PowerShell, Family::Script),
+        "sh" | "bash" | "zsh" | "ksh" | "fish" | "yml" | "yaml" | "mk" => {
             return (Syntax::Hash, Family::Script)
         }
         "bat" | "cmd" => return (Syntax::Plain, Family::Script),
@@ -94,200 +97,26 @@ pub(super) fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn line_end(b: &[u8], from: usize) -> usize {
-    b[from..]
-        .iter()
-        .position(|c| *c == b'\n')
-        .map(|p| from + p)
-        .unwrap_or(b.len())
-}
-
-/// A quoted run starting at `open`, ended by `quote` (a backslash escapes the next byte). With
-/// `one_line` it also ends at the end of the line. Returns the index past it.
-fn quoted_end(b: &[u8], open: usize, quote: u8, one_line: bool) -> usize {
-    let mut j = open + 1;
-    while j < b.len() {
-        match b[j] {
-            b'\\' => j += 2,
-            b'\n' if one_line => return j,
-            c if c == quote => return j + 1,
-            _ => j += 1,
-        }
-    }
-    b.len()
-}
-
-/// The index past a Go raw string literal starting at the opening backtick `open`.
-/// Backslashes have no special meaning inside Go raw strings.
-fn raw_backtick_end(b: &[u8], open: usize) -> usize {
-    b[open + 1..]
-        .iter()
-        .position(|c| *c == b'`')
-        .map(|p| open + 1 + p + 1)
-        .unwrap_or(b.len())
-}
-
-/// The index past a run that starts at `open` and ends with the three bytes `quote`.
-fn triple_end(b: &[u8], open: usize, quote: u8) -> usize {
-    let mut j = open + 3;
-    while j < b.len() {
-        if b[j] == b'\\' {
-            j += 2;
-        } else if b[j] == quote && b.get(j + 1) == Some(&quote) && b.get(j + 2) == Some(&quote) {
-            return j + 3;
-        } else {
-            j += 1;
-        }
-    }
-    b.len()
-}
-
-/// A Rust raw string (`r"..."`, `r#"..."#`, with a `b` or `c` in front) starting at `i`.
-fn rust_raw_end(b: &[u8], i: usize) -> Option<usize> {
-    if i > 0 && is_ident(b[i - 1]) {
-        return None;
-    }
-    let mut j = i;
-    if matches!(b.get(j), Some(b'b' | b'c')) {
-        j += 1;
-    }
-    if b.get(j) != Some(&b'r') {
-        return None;
-    }
-    j += 1;
-    let hashes = b[j..].iter().take_while(|c| **c == b'#').count();
-    j += hashes;
-    if b.get(j) != Some(&b'"') {
-        return None;
-    }
-    j += 1;
-    while j < b.len() {
-        if b[j] == b'"' && b[j + 1..].iter().take_while(|c| **c == b'#').count() >= hashes {
-            return Some(j + 1 + hashes);
-        }
-        j += 1;
-    }
-    Some(b.len())
-}
-
-/// A Rust char literal starting at the quote `i` (`'a'`, `'\n'`, `'"'`). Lifetimes are `None`.
-fn rust_char_end(b: &[u8], i: usize) -> Option<usize> {
-    match b.get(i + 1)? {
-        b'\\' => {
-            let close = b[i + 2..].iter().take(10).position(|c| *c == b'\'')?;
-            Some(i + 2 + close + 1)
-        }
-        first => {
-            let len = match first {
-                0x00..=0x7f => 1,
-                0xc0..=0xdf => 2,
-                0xe0..=0xef => 3,
-                _ => 4,
-            };
-            (b.get(i + 1 + len) == Some(&b'\'')).then_some(i + 2 + len)
-        }
-    }
-}
-
-/// For every byte of `text`: code, comment or string literal.
+/// For every byte of `text`: code, comment or string literal (delegating to `crate::syntax`).
 fn zones(text: &str, syntax: Syntax) -> Vec<Zone> {
-    let b = text.as_bytes();
-    let n = b.len();
-    let mut z = vec![Zone::Code; n];
-    let mut fill = |from: usize, to: usize, zone: Zone| {
-        for slot in &mut z[from.min(n)..to.min(n)] {
-            *slot = zone;
-        }
+    use crate::syntax::{lex_zones, PolyglotSyntax, Zone as SZone};
+    let ps = match syntax {
+        Syntax::Rust => PolyglotSyntax::Rust,
+        Syntax::CLike => PolyglotSyntax::CLike,
+        Syntax::Go => PolyglotSyntax::Go,
+        Syntax::Python => PolyglotSyntax::Python,
+        Syntax::PowerShell => PolyglotSyntax::PowerShell,
+        Syntax::Hash => PolyglotSyntax::Hash,
+        Syntax::Plain => PolyglotSyntax::Plain,
     };
-    let mut i = 0;
-    while i < n {
-        let next = b.get(i + 1).copied();
-        let end = match (syntax, b[i]) {
-            (Syntax::Plain, _) => break,
-            (Syntax::Rust | Syntax::CLike | Syntax::Go, b'/') if next == Some(b'/') => {
-                let end = line_end(b, i);
-                fill(i, end, Zone::Comment);
-                end
-            }
-            (Syntax::Rust, b'/') if next == Some(b'*') => {
-                let (mut j, mut depth) = (i + 2, 1);
-                while j < n && depth > 0 {
-                    if b[j] == b'/' && b.get(j + 1) == Some(&b'*') {
-                        depth += 1;
-                        j += 2;
-                    } else if b[j] == b'*' && b.get(j + 1) == Some(&b'/') {
-                        depth -= 1;
-                        j += 2;
-                    } else {
-                        j += 1;
-                    }
-                }
-                fill(i, j, Zone::Comment);
-                j
-            }
-            (Syntax::CLike | Syntax::Go, b'/') if next == Some(b'*') => {
-                let end = text[i + 2..].find("*/").map(|p| i + 2 + p + 2).unwrap_or(n);
-                fill(i, end, Zone::Comment);
-                end
-            }
-            (Syntax::Rust, b'r' | b'b' | b'c') => match rust_raw_end(b, i) {
-                Some(end) => {
-                    fill(i, end, Zone::Str);
-                    end
-                }
-                None => i + 1,
-            },
-            (Syntax::Rust, b'"') => {
-                let end = quoted_end(b, i, b'"', false);
-                fill(i, end, Zone::Str);
-                end
-            }
-            (Syntax::Rust, b'\'') => match rust_char_end(b, i) {
-                Some(end) => {
-                    fill(i, end, Zone::Str);
-                    end
-                }
-                None => i + 1,
-            },
-            (Syntax::CLike | Syntax::Python, q @ (b'"' | b'\''))
-                if next == Some(q)
-                    && b.get(i + 2) == Some(&q)
-                    && (syntax == Syntax::Python || q == b'"') =>
-            {
-                let end = triple_end(b, i, q);
-                fill(i, end, Zone::Str);
-                end
-            }
-            (Syntax::CLike | Syntax::Go | Syntax::Python | Syntax::Hash, q @ (b'"' | b'\'')) => {
-                let end = quoted_end(b, i, q, true);
-                fill(i, end, Zone::Str);
-                end
-            }
-            (Syntax::CLike, b'`') => {
-                let end = quoted_end(b, i, b'`', false);
-                fill(i, end, Zone::Str);
-                end
-            }
-            (Syntax::Go, b'`') => {
-                let end = raw_backtick_end(b, i);
-                fill(i, end, Zone::Str);
-                end
-            }
-            (Syntax::Python, b'#') => {
-                let end = line_end(b, i);
-                fill(i, end, Zone::Comment);
-                end
-            }
-            (Syntax::Hash, b'#') if i == 0 || b[i - 1].is_ascii_whitespace() => {
-                let end = line_end(b, i);
-                fill(i, end, Zone::Comment);
-                end
-            }
-            _ => i + 1,
-        };
-        i = end.max(i + 1);
-    }
-    z
+    lex_zones(text, ps)
+        .into_iter()
+        .map(|z| match z {
+            SZone::Code => Zone::Code,
+            SZone::Comment => Zone::Comment,
+            SZone::Str | SZone::Docstring => Zone::Str,
+        })
+        .collect()
 }
 
 /// A text with its zones and line starts.

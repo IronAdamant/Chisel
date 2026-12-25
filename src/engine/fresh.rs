@@ -150,7 +150,7 @@ impl Engine {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
         {
-            Some(secs) => std::time::Duration::from_secs(secs),
+            Some(secs) => std::time::Duration::from_secs(secs.min(600)),
             None => std::time::Duration::from_secs(8),
         }
     }

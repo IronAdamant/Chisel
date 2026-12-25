@@ -54,6 +54,7 @@ pub struct Store {
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         reject_storage_dir(dir)?;
+        crate::allowlist_sig::reject_reparse_storage_dir(dir).map_err(StoreError)?;
         fs::create_dir_all(dir).map_err(|e| StoreError(e.to_string()))?;
         let lock = ProcessLock::open(dir).map_err(|e| StoreError(e.to_string()))?;
         {
@@ -120,14 +121,6 @@ impl Store {
     }
 
     pub fn save(&mut self) -> Result<(), StoreError> {
-        self.edit_and_save(|_| {})
-    }
-
-    /// Hold the exclusive lock from the in-memory edit through the rename.
-    pub fn edit_and_save<F>(&mut self, edit: F) -> Result<(), StoreError>
-    where
-        F: FnOnce(&mut Value),
-    {
         if self.fail_stale_remaining > 0 {
             self.fail_stale_remaining -= 1;
             return Err(StoreError("stale generation".into()));
@@ -137,8 +130,6 @@ impl Store {
                 .lock
                 .exclusive()
                 .map_err(|e| StoreError(e.to_string()))?;
-            // The file this process loaded is still the one on disk (same mtime and size):
-            // its generation is ours, with no need to parse it again.
             let path = self.snapshot_path();
             let disk_gen =
                 if self.snapshot_stamp.is_some() && file_stamp(&path) == self.snapshot_stamp {
@@ -152,6 +143,50 @@ impl Store {
             if disk_gen != self.loaded_generation {
                 return Err(StoreError("stale generation".into()));
             }
+            let gen = disk_gen + 1;
+            self.doc.insert("generation", Value::Int(gen));
+            write_snapshot_file(&self.temp_path(), &self.doc, self.durable)?;
+            self.publish_temp()?;
+            self.loaded_generation = gen;
+            self.snapshot_stamp = file_stamp(&self.snapshot_path());
+            write_counts(&self.dir, &self.doc, self.snapshot_stamp);
+        }
+        self.reindex();
+        Ok(())
+    }
+
+    /// Hold the exclusive lock from reload (when another writer advanced the generation)
+    /// through the in-memory edit and atomic rename so concurrent writers serialize cleanly
+    /// without losing updates or failing with spurious `stale generation` errors.
+    pub fn edit_and_save<F>(&mut self, edit: F) -> Result<(), StoreError>
+    where
+        F: FnOnce(&mut Value),
+    {
+        if self.fail_stale_remaining > 0 {
+            self.fail_stale_remaining -= 1;
+            return Err(StoreError("stale generation".into()));
+        }
+        {
+            let _guard = self
+                .lock
+                .exclusive()
+                .map_err(|e| StoreError(e.to_string()))?;
+            let path = self.snapshot_path();
+            let disk_gen =
+                if self.snapshot_stamp.is_some() && file_stamp(&path) == self.snapshot_stamp {
+                    self.loaded_generation
+                } else {
+                    let fresh = read_snapshot(&path)?;
+                    let g = fresh
+                        .get("generation")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    if g != self.loaded_generation || self.snapshot_stamp.is_none() {
+                        self.doc = fresh;
+                        self.loaded_generation = g;
+                    }
+                    g
+                };
             edit(&mut self.doc);
             let gen = disk_gen + 1;
             self.doc.insert("generation", Value::Int(gen));
@@ -189,7 +224,25 @@ impl Store {
     fn publish_temp(&self) -> Result<(), StoreError> {
         let tmp = self.temp_path();
         let dest = self.snapshot_path();
-        fs::rename(&tmp, &dest).map_err(|e| StoreError(e.to_string()))?;
+        let mut last_err = None;
+        for attempt in 0..8 {
+            match fs::rename(&tmp, &dest) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e)
+                    if attempt < 7 && cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) =>
+                {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(e) => return Err(StoreError(e.to_string())),
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(StoreError(e.to_string()));
+        }
         if !self.durable {
             return Ok(());
         }

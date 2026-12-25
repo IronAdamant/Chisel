@@ -461,18 +461,26 @@ impl Parser {
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
                         b'u' => {
-                            let mut hex = [0u8; 4];
-                            for slot in &mut hex {
-                                *slot =
-                                    self.bump().ok_or_else(|| self.err("bad unicode escape"))?;
+                            let cp = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&cp) {
+                                if self.bump() != Some(b'\\') || self.bump() != Some(b'u') {
+                                    return Err(self.err("unpaired UTF-16 high surrogate"));
+                                }
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(self.err("expected UTF-16 low surrogate"));
+                                }
+                                let scalar = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+                                let ch = char::from_u32(scalar)
+                                    .ok_or_else(|| self.err("bad unicode scalar"))?;
+                                out.push(ch);
+                            } else if (0xDC00..=0xDFFF).contains(&cp) {
+                                return Err(self.err("unpaired UTF-16 low surrogate"));
+                            } else {
+                                let ch = char::from_u32(cp)
+                                    .ok_or_else(|| self.err("bad unicode scalar"))?;
+                                out.push(ch);
                             }
-                            let s = std::str::from_utf8(&hex)
-                                .map_err(|_| self.err("bad unicode escape"))?;
-                            let cp = u32::from_str_radix(s, 16)
-                                .map_err(|_| self.err("bad unicode escape"))?;
-                            let ch =
-                                char::from_u32(cp).ok_or_else(|| self.err("bad unicode scalar"))?;
-                            out.push(ch);
                         }
                         _ => return Err(self.err("bad escape")),
                     }
@@ -489,6 +497,15 @@ impl Parser {
                 }
             }
         }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u32, Error> {
+        let mut hex = [0u8; 4];
+        for slot in &mut hex {
+            *slot = self.bump().ok_or_else(|| self.err("bad unicode escape"))?;
+        }
+        let s = std::str::from_utf8(&hex).map_err(|_| self.err("bad unicode escape"))?;
+        u32::from_str_radix(s, 16).map_err(|_| self.err("bad unicode escape"))
     }
 
     fn parse_number(&mut self) -> Result<Value, Error> {

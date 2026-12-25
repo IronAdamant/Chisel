@@ -51,6 +51,10 @@ pub(super) fn derived_id(
 }
 
 fn crate_roots(project: &Path, crates: &BTreeSet<String>) -> Vec<String> {
+    let Ok(canon_raw) = fs::canonicalize(project) else {
+        return Vec::new();
+    };
+    let canon_root = crate::velum::root::strip_verbatim_prefix(&canon_raw);
     let mut out = Vec::new();
     for dir in crates {
         let prefix = if dir.is_empty() {
@@ -59,19 +63,26 @@ fn crate_roots(project: &Path, crates: &BTreeSet<String>) -> Vec<String> {
             format!("{dir}/")
         };
         for f in ["src/lib.rs", "src/main.rs"] {
-            if project.join(format!("{prefix}{f}")).is_file() {
-                out.push(format!("{prefix}{f}"));
+            let rel = format!("{prefix}{f}");
+            if !crate::corpus_guard::is_unsafe_or_reparse_rel(&canon_root, &rel) {
+                out.push(rel);
             }
         }
-        let mut tests: Vec<String> = fs::read_dir(project.join(format!("{prefix}tests")))
+        let tests_dir = canon_root.join(format!("{prefix}tests"));
+        if crate::allowlist_sig::reject_reparse_below(&canon_root, &tests_dir, "tests").is_err() {
+            continue;
+        }
+        let mut tests: Vec<String> = fs::read_dir(&tests_dir)
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| {
-                e.file_name()
+                let rel = e
+                    .file_name()
                     .to_str()
                     .filter(|n| n.ends_with(".rs"))
-                    .map(|n| format!("{prefix}tests/{n}"))
+                    .map(|n| format!("{prefix}tests/{n}"))?;
+                (!crate::corpus_guard::is_unsafe_or_reparse_rel(&canon_root, &rel)).then_some(rel)
             })
             .collect();
         tests.sort();
@@ -114,7 +125,14 @@ fn join(dir: &str, rest: &str) -> String {
 
 /// `fn <name>` followed by `(` or `<` somewhere in the file.
 fn defines_fn(project: &Path, file: &str, name: &str) -> bool {
-    let Ok(text) = fs::read_to_string(project.join(file)) else {
+    let Ok(canon_raw) = fs::canonicalize(project) else {
+        return false;
+    };
+    let canon_root = crate::velum::root::strip_verbatim_prefix(&canon_raw);
+    if crate::corpus_guard::is_unsafe_or_reparse_rel(&canon_root, file) {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(canon_root.join(file)) else {
         return false;
     };
     let mut rest = text.as_str();

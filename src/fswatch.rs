@@ -66,9 +66,9 @@ fn skip_dir(name: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
-fn collect_dirs(root: &Path, out: &mut Vec<std::path::PathBuf>) {
-    out.push(root.to_path_buf());
-    let Ok(read) = fs::read_dir(root) else { return };
+fn collect_dirs_contained(canon_root: &Path, dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    out.push(dir.to_path_buf());
+    let Ok(read) = fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -76,28 +76,74 @@ fn collect_dirs(root: &Path, out: &mut Vec<std::path::PathBuf>) {
             continue;
         }
         let path = entry.path();
-        if path.is_dir() {
-            collect_dirs(&path, out);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if crate::os_trust::is_symlink_or_reparse(&meta) || !meta.is_dir() {
+            continue;
+        }
+        let Ok(canon_ent) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !crate::corpus_guard::is_within_root(
+            &crate::velum::root::strip_verbatim_prefix(&canon_ent),
+            canon_root,
+        ) {
+            continue;
+        }
+        collect_dirs_contained(canon_root, &path, out);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+fn collect_dirs(root: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(canon_raw) = fs::canonicalize(root) else {
+        return;
+    };
+    let canon_root = crate::velum::root::strip_verbatim_prefix(&canon_raw);
+    collect_dirs_contained(&canon_root, &canon_root, out);
+}
+
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+fn collect_files_contained(canon_root: &Path, dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(read) = fs::read_dir(dir) else { return };
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if skip_dir(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if crate::os_trust::is_symlink_or_reparse(&meta) {
+            continue;
+        }
+        let Ok(canon_ent) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !crate::corpus_guard::is_within_root(
+            &crate::velum::root::strip_verbatim_prefix(&canon_ent),
+            canon_root,
+        ) {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_files_contained(canon_root, &path, out);
+        } else if meta.is_file() {
+            out.push(path);
         }
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 fn collect_files(root: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(read) = fs::read_dir(root) else { return };
-    for entry in read.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if skip_dir(&name) {
-            continue;
-        }
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files(&path, out);
-        } else {
-            out.push(path);
-        }
-    }
+    let Ok(canon_raw) = fs::canonicalize(root) else {
+        return;
+    };
+    let canon_root = crate::velum::root::strip_verbatim_prefix(&canon_raw);
+    collect_files_contained(&canon_root, &canon_root, out);
 }
 
 #[cfg(target_os = "linux")]

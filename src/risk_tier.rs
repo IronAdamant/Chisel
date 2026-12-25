@@ -1,4 +1,4 @@
-//! Deterministic R0/R1/R2 blast-radius risk-tier policy and verification hints.
+//! Deterministic R0/R1/R2/R3 blast-radius risk-tier policy and verification hints.
 //!
 //! First principles: quantitative churn/coupling scores alone cannot catch a one-line edit to an
 //! auth verifier, a secret-scanner ignore file, or a CI/hook rule. Combining the 6-signal risk
@@ -7,12 +7,13 @@
 
 use crate::json::Value;
 
-/// Deterministic blast-radius risk tier ordered R0 < R1 < R2.
+/// Deterministic blast-radius risk tier ordered R0 < R1 < R2 < R3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RiskTier {
     R0,
     R1,
     R2,
+    R3,
 }
 
 impl RiskTier {
@@ -21,20 +22,40 @@ impl RiskTier {
             Self::R0 => "R0",
             Self::R1 => "R1",
             Self::R2 => "R2",
+            Self::R3 => "R3",
         }
     }
 
+    /// Strict canonical parser for `R0 | R1 | R2 | R3`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "R0" => Some(Self::R0),
+            "R1" => Some(Self::R1),
+            "R2" => Some(Self::R2),
+            "R3" => Some(Self::R3),
+            _ => None,
+        }
+    }
+
+    /// Canonical Contract 5 `critic_blocking_scope` keys aligned with
+    /// `Mem-Harness/crates/mh-core/src/contract.rs`.
     pub fn critic_blocking_scope(self) -> Value {
-        let (sanitizers, redteam, block_medium, rounds) = match self {
+        let (sanitizers, redteam, zero_p2, cycles) = match self {
             Self::R0 => (false, false, false, 0),
             Self::R1 => (false, false, true, 2),
-            Self::R2 => (true, true, true, 2),
+            Self::R2 | Self::R3 => (true, true, true, 2),
         };
         Value::object(vec![
-            ("sanitizers_required".into(), Value::Bool(sanitizers)),
-            ("gate_redteam_required".into(), Value::Bool(redteam)),
-            ("block_on_medium_findings".into(), Value::Bool(block_medium)),
-            ("max_fix_rounds".into(), Value::Int(rounds)),
+            (
+                "enforce_full_sanitizer_matrix".into(),
+                Value::Bool(sanitizers),
+            ),
+            (
+                "enforce_adversarial_gate_redteam".into(),
+                Value::Bool(redteam),
+            ),
+            ("enforce_zero_silent_p2".into(), Value::Bool(zero_p2)),
+            ("max_remediation_cycles".into(), Value::Int(cycles)),
         ])
     }
 }
@@ -337,7 +358,7 @@ fn finalize_oracles(
             push_unique(&mut oracles, cmd.into());
         }
     }
-    if tier == RiskTier::R2 {
+    if tier >= RiskTier::R2 {
         push_unique(&mut oracles, "probatio_mutate_diff".into());
     }
     oracles
@@ -401,6 +422,44 @@ pub fn assess_risk_map(files: &[FileRiskInput<'_>]) -> RiskAssessment {
         elevation_reasons: reasons,
         required_oracles,
     }
+}
+
+/// Extract `added_in_diff` from a Limes diff receipt JSON (`summary.added_in_diff`,
+/// `added_in_diff`, or `tcb_added_in_diff`).
+pub fn extract_limes_added_in_diff(value: &Value) -> u64 {
+    value
+        .get("summary")
+        .and_then(|s| s.get("added_in_diff"))
+        .or_else(|| value.get("added_in_diff"))
+        .or_else(|| value.get("tcb_added_in_diff"))
+        .and_then(|v| v.as_i64())
+        .filter(|n| *n > 0)
+        .map(|n| n as u64)
+        .unwrap_or(0)
+}
+
+/// Limes R2 Hook (Idea 2.2): when an optional Limes diff receipt or `tcb_added_in_diff > 0`
+/// signal is provided, automatically elevate `risk_tier` to `R2`.
+pub fn apply_limes_signal(
+    assessment: &mut RiskAssessment,
+    tcb_added_in_diff: u64,
+    source: Option<&str>,
+) {
+    if tcb_added_in_diff == 0 {
+        return;
+    }
+    assessment.risk_tier = assessment.risk_tier.max(RiskTier::R2);
+    let reason = match source.filter(|s| !s.trim().is_empty()) {
+        Some(src) => {
+            format!("Limes TCB ledger ({src}) reports {tcb_added_in_diff} axiom(s) added in diff")
+        }
+        None => format!("Limes TCB ledger reports {tcb_added_in_diff} axiom(s) added in diff"),
+    };
+    push_unique(&mut assessment.elevation_reasons, reason);
+    push_unique(
+        &mut assessment.required_oracles,
+        "probatio_mutate_diff".into(),
+    );
 }
 
 fn infer_default_oracle(files: &[FileRiskInput<'_>]) -> Option<&'static str> {

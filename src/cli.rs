@@ -5,7 +5,6 @@ use crate::json::{self, Value};
 use std::env;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::Command;
 
 pub struct Args {
     pub command: String,
@@ -61,6 +60,27 @@ pub struct Args {
     pub strict_skips: bool,
     /// `chisel diff-impact --verbose`: include `verification_contract` and `tool_ledger`.
     pub verbose: bool,
+    /// `--allow-home-root`: explicit override permitting `$HOME` / filesystem root.
+    pub allow_home_root: bool,
+    /// `--warm`: run fast incremental pre-warm.
+    pub warm: bool,
+    /// `--wait-ms N`: bounded synchronous wait in milliseconds.
+    pub wait_ms: Option<u64>,
+    /// `--corpus` / `--staged` / `--self-test`: scan mode for `suppress-scan` / `runner-gate`.
+    pub corpus: bool,
+    pub staged: bool,
+    pub self_test: bool,
+    /// `--files` / `--require` / `--mode`: Law G6 `check-presence` arguments.
+    pub files_arg: Vec<String>,
+    pub require_tokens: Vec<String>,
+    pub presence_mode: Option<String>,
+    /// `--test`, `--target`, `--citation`, `--receipt`, `--write-receipt`, `--normalize-names`.
+    pub test_spec: Option<String>,
+    pub target_spec: Option<String>,
+    pub citation: Option<String>,
+    pub receipt: Option<PathBuf>,
+    pub write_receipt: Option<PathBuf>,
+    pub normalize_names: bool,
     /// `--worktree PATH`: answer for that git worktree (MCP `worktree_root`).
     pub worktree: Option<PathBuf>,
     /// The linked worktree this process started in, when neither the project nor the storage
@@ -69,6 +89,8 @@ pub struct Args {
     /// Set when no project was given (`CHISEL_PROJECT_DIR`, `--project-dir`) and the working
     /// directory is not inside a git repository: the one-line refusal. Nothing is scanned.
     pub no_project: Option<String>,
+    /// True when `--project-dir` / `--project-root` or `CHISEL_PROJECT_DIR` was supplied explicitly.
+    pub explicit_project: bool,
     /// Flags passed through as tool arguments as they are: `--message`, `--platform`,
     /// `--not-passed-since`, `--not-run-on` (strings) and `--auto-update-limit` (a number).
     pub extra: Vec<(String, Value)>,
@@ -126,6 +148,21 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut write = false;
     let mut strict_skips = false;
     let mut verbose = false;
+    let mut allow_home_root = false;
+    let mut warm = false;
+    let mut wait_ms: Option<u64> = None;
+    let mut corpus = false;
+    let mut staged = false;
+    let mut self_test = false;
+    let mut files_arg: Vec<String> = Vec::new();
+    let mut require_tokens: Vec<String> = Vec::new();
+    let mut presence_mode: Option<String> = None;
+    let mut test_spec: Option<String> = None;
+    let mut target_spec: Option<String> = None;
+    let mut citation: Option<String> = None;
+    let mut receipt: Option<PathBuf> = None;
+    let mut write_receipt: Option<PathBuf> = None;
+    let mut normalize_names = false;
     let mut i = 0;
     let mut after_dd = false;
     while i < argv.len() {
@@ -140,15 +177,86 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             i += 1;
             continue;
         }
-        if let Some(v) = a.strip_prefix("--project-dir=") {
+        if let Some(v) = a
+            .strip_prefix("--project-dir=")
+            .or_else(|| a.strip_prefix("--project-root="))
+        {
             project_dir = PathBuf::from(v);
             explicit_dirs = true;
             explicit_project = true;
-        } else if a == "--project-dir" {
+        } else if a == "--project-dir" || a == "--project-root" {
             i += 1;
-            project_dir = PathBuf::from(argv.get(i).ok_or("missing --project-dir")?);
+            project_dir = PathBuf::from(argv.get(i).ok_or("missing --project-dir/--project-root")?);
             explicit_dirs = true;
             explicit_project = true;
+        } else if a == "--allow-home-root" {
+            allow_home_root = true;
+        } else if a == "--warm" {
+            warm = true;
+        } else if let Some(v) = a.strip_prefix("--wait-ms=") {
+            wait_ms = Some(v.parse::<u64>().map_err(|_| "bad --wait-ms")?);
+        } else if a == "--wait-ms" {
+            i += 1;
+            wait_ms = Some(
+                argv.get(i)
+                    .ok_or("missing --wait-ms")?
+                    .parse::<u64>()
+                    .map_err(|_| "bad --wait-ms")?,
+            );
+        } else if a == "--corpus" {
+            corpus = true;
+        } else if a == "--staged" {
+            staged = true;
+        } else if a == "--self-test" {
+            self_test = true;
+        } else if a == "--files" || a == "--file" {
+            i += 1;
+            while i < argv.len() && !argv[i].starts_with('-') {
+                for part in argv[i].split(',') {
+                    if !part.trim().is_empty() {
+                        files_arg.push(part.trim().to_string());
+                    }
+                }
+                i += 1;
+            }
+            i = i.saturating_sub(1);
+        } else if a == "--require" || a == "--require-token" {
+            i += 1;
+            require_tokens.push(argv.get(i).ok_or("missing --require")?.clone());
+        } else if let Some(v) = a.strip_prefix("--mode=") {
+            presence_mode = Some(v.to_string());
+        } else if a == "--mode" {
+            i += 1;
+            presence_mode = Some(argv.get(i).ok_or("missing --mode")?.clone());
+        } else if a == "--test" {
+            i += 1;
+            test_spec = Some(argv.get(i).ok_or("missing --test")?.clone());
+        } else if a == "--target" {
+            i += 1;
+            target_spec = Some(argv.get(i).ok_or("missing --target")?.clone());
+        } else if a == "--citation" {
+            i += 1;
+            citation = Some(argv.get(i).ok_or("missing --citation")?.clone());
+        } else if a == "--receipt" {
+            i += 1;
+            receipt = Some(PathBuf::from(argv.get(i).ok_or("missing --receipt")?));
+        } else if a == "--write-receipt" {
+            i += 1;
+            write_receipt = Some(PathBuf::from(argv.get(i).ok_or("missing --write-receipt")?));
+        } else if a == "--normalize-names" {
+            normalize_names = true;
+        } else if a == "--tcb-added-in-diff" {
+            i += 1;
+            let n: i64 = argv
+                .get(i)
+                .ok_or("missing --tcb-added-in-diff")?
+                .parse()
+                .map_err(|_| "bad --tcb-added-in-diff")?;
+            extra.push(("tcb_added_in_diff".into(), Value::Int(n)));
+        } else if a == "--limes-receipt" {
+            i += 1;
+            let p = argv.get(i).ok_or("missing --limes-receipt")?.clone();
+            extra.push(("limes_receipt".into(), Value::String(p)));
         } else if let Some(v) = a.strip_prefix("--storage-dir=") {
             storage_dir = Some(PathBuf::from(v));
             explicit_dirs = true;
@@ -375,7 +483,9 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             extra.push(("auto_update_limit".into(), Value::Int(n)));
         } else if a == "--help" || a == "-h" {
             help = true;
-        } else if a.starts_with("--") {
+        } else if a.starts_with("--")
+            || (a.starts_with('-') && a.len() > 1 && !a[1..].bytes().all(|b| b.is_ascii_digit()))
+        {
             return Err(format!(
                 "status=error unknown flag {a}. `chisel {} --help` lists the flags.",
                 if command.is_empty() {
@@ -391,6 +501,15 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         }
         i += 1;
     }
+    if matches!(command.as_str(), "serve-mcp" | "mcp") && !positionals.is_empty() && !help {
+        return Err(format!(
+            "status=error unexpected argument(s) for {command}: {}",
+            positionals.join(" ")
+        ));
+    }
+    if command.is_empty() && warm {
+        command = "warm".to_string();
+    }
     if command.is_empty() && !help {
         return Err("missing command. Run `chisel --help` for the command list.".into());
     }
@@ -398,10 +517,20 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     // is the base and this worktree the overlay, when main has a snapshot and this tree has none.
     // No project given: the git root of the working directory. Outside any repository there is
     // no project (an umbrella folder of many repos would be scanned whole), so nothing is opened.
+    // Hard-refuse `$HOME` and filesystem roots unless `--allow-home-root` is explicitly passed.
     let mut no_project = None;
-    if !explicit_project {
+    if let Err(err) = crate::velum::root::validate_root_path(&project_dir, allow_home_root) {
+        no_project = Some(err.to_string());
+    }
+    if no_project.is_none() && !explicit_project {
         match crate::engine::git_root(&project_dir) {
-            Some(root) => project_dir = root,
+            Some(root) => {
+                if let Err(err) = crate::velum::root::validate_root_path(&root, allow_home_root) {
+                    no_project = Some(err.to_string());
+                } else {
+                    project_dir = root;
+                }
+            }
             // Mem-Harness starts each server in the project root it chose: that folder is the
             // project, repository or not.
             None if crate::engine::under_harness() => {}
@@ -470,10 +599,26 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         write,
         strict_skips,
         verbose,
+        allow_home_root,
+        warm,
+        wait_ms,
+        corpus,
+        staged,
+        self_test,
+        files_arg,
+        require_tokens,
+        presence_mode,
+        test_spec,
+        target_spec,
+        citation,
+        receipt,
+        write_receipt,
+        normalize_names,
         worktree,
         default_worktree,
         extra,
         no_project,
+        explicit_project,
     })
 }
 
@@ -553,9 +698,15 @@ pub fn run(args: &Args) -> Result<i32, String> {
             });
         }
         // A hook reads the payload's cwd, and hook-install only writes a settings file.
+        // Unsafe/invalid paths (e.g. `\\?\CON`) and explicit home/fs-root refusals are NEVER exempted.
         cmd if args.no_project.is_some()
-            && !matches!(cmd, "capture" | "hook-install")
-            && !(cmd == "issues" && args.brief)
+            && (args.no_project.as_deref().is_some_and(|m| {
+                m.contains("unsafe path rejected")
+                    || m.contains("invalid path")
+                    || (args.explicit_project
+                        && (m.contains("refusing home") || m.contains("refusing filesystem root")))
+            }) || (!matches!(cmd, "capture" | "hook-install")
+                && !(cmd == "issues" && args.brief)))
             && crate::cli_text::command_entry(cmd).is_some() =>
         {
             let body = Value::object(vec![
@@ -580,6 +731,9 @@ pub fn run(args: &Args) -> Result<i32, String> {
         "warning-ceiling" => return warning_ceiling(args),
         _ => {}
     }
+    if let Some(res) = crate::cli_gates::try_run_cli(args) {
+        return res;
+    }
     if crate::cli_text::command_entry(&args.command).is_none() {
         eprintln!(
             "Error: unknown command '{}'. Run `chisel --help` for the command list.",
@@ -588,6 +742,7 @@ pub fn run(args: &Args) -> Result<i32, String> {
         return Ok(2);
     }
     let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
+    engine.allow_home_root = args.allow_home_root;
     if args.allow_repo_extractor {
         engine.allow_repo_extractor = true;
     }
@@ -865,18 +1020,18 @@ fn emit(json_output: bool, command: &str, result: &Value) -> Result<(), String> 
 }
 
 fn worktree_fingerprint(dir: &PathBuf) -> Result<String, String> {
-    let status = Command::new("git")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["--no-optional-locks", "status", "--porcelain=v1", "-uall"])
+    let mut status_cmd = crate::git::safe_git_command_for_repo(Some(dir.as_path()), true);
+    let status = status_cmd
+        .args(["status", "--porcelain=v1", "-uall"])
         .current_dir(dir)
         .output()
         .map_err(|e| e.to_string())?;
     if !status.status.success() {
         return Err(String::from_utf8_lossy(&status.stderr).trim().to_string());
     }
-    let head = Command::new("git")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["--no-optional-locks", "rev-parse", "HEAD"])
+    let mut head_cmd = crate::git::safe_git_command_for_repo(Some(dir.as_path()), true);
+    let head = head_cmd
+        .args(["rev-parse", "HEAD"])
         .current_dir(dir)
         .output()
         .map_err(|e| e.to_string())?;
@@ -901,6 +1056,7 @@ fn watch(args: &Args) -> Result<i32, String> {
     use std::thread;
     use std::time::Duration;
     let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
+    engine.allow_home_root = args.allow_home_root;
     if args.allow_repo_extractor {
         engine.allow_repo_extractor = true;
     }

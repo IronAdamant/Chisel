@@ -119,13 +119,11 @@ fn private_index(wt: &Path, dir: &Path) -> Option<PathBuf> {
     let tmp = dir.join(format!("{INDEX_FILE}.tmp"));
     fs::copy(&source, &tmp).ok()?;
     // Exit code 1 only means some files differ from the index; the copy is refreshed either way.
-    let _ = std::process::Command::new("git")
+    let mut cmd = crate::git::safe_git_command_for_repo(Some(&wt), false);
+    let _ = cmd
         .args(["update-index", "-q", "--refresh"])
         .current_dir(&wt)
         .env("GIT_INDEX_FILE", &tmp)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
         .output();
     fs::rename(&tmp, &copy).ok()?;
     let _ = fs::write(dir.join(INDEX_STAMP), source_stamp);
@@ -165,6 +163,9 @@ fn prune_overlays(base_dir: &Path) {
     };
     for entry in entries.flatten() {
         let dir = entry.path();
+        if fs::symlink_metadata(&dir).is_ok_and(|m| crate::os_trust::is_symlink_or_reparse(&m)) {
+            continue;
+        }
         let gone = match fs::read_to_string(dir.join(WORKTREE_FILE)) {
             Ok(path) => !Path::new(path.trim()).is_dir(),
             Err(_) => true,

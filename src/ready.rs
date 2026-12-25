@@ -1,13 +1,16 @@
 //! `chisel ready [--json]`: can Chisel answer for this project now? One line, from the counts
 //! file beside the snapshot and `.git/HEAD` (no tree scan, no lock, nothing created; one
 //! `git rev-list --count` when HEAD has moved). A map behind HEAD is `ready`: the next read call
-//! brings it up to date itself. Exits 0 whatever the state; 1 only when it cannot be told.
+//! brings it up to date itself. Emits unambiguous 5-state `health` (`UNINDEXED | INDEXING |
+//! READY_EMPTY | READY | ERROR`) alongside legacy `state`. Exits 0 whatever the state; 1 only
+//! when it cannot be told.
 
 use crate::cli::Args;
 use crate::json::{self, Value};
 use crate::store;
+use crate::velum::health::HealthState;
 
-/// The state, as `{"tool","version","ready","state","summary","fix"}`.
+/// The state, as `{"tool","version","ready","health","state","summary","fix"}`.
 pub fn report(args: &Args) -> Value {
     let fix = |tool: &str| -> Value {
         if crate::engine::under_harness() {
@@ -16,14 +19,15 @@ pub fn report(args: &Args) -> Value {
             Value::String(format!("chisel {tool}"))
         }
     };
-    let answer = |ready: bool, state: &str, summary: String, fix: Value| {
+    let answer = |health: HealthState, state: &str, summary: String, fix: Value| {
         Value::object(vec![
             ("tool".into(), Value::String("chisel".into())),
             (
                 "version".into(),
                 Value::String(env!("CARGO_PKG_VERSION").into()),
             ),
-            ("ready".into(), Value::Bool(ready)),
+            ("ready".into(), Value::Bool(health.is_ready())),
+            ("health".into(), Value::String(health.as_str().into())),
             ("state".into(), Value::String(state.into())),
             ("summary".into(), Value::String(summary)),
             ("fix".into(), fix),
@@ -31,8 +35,17 @@ pub fn report(args: &Args) -> Value {
     };
     if let Some(message) = &args.no_project {
         let short = message.split(". ").next().unwrap_or(message).to_string();
+        let health = if short.contains("refusing home")
+            || short.contains("refusing filesystem root")
+            || short.contains("unsafe path rejected")
+            || short.contains("invalid path")
+        {
+            HealthState::Error
+        } else {
+            HealthState::Unindexed
+        };
         return answer(
-            false,
+            health,
             "missing",
             short,
             Value::String("set CHISEL_PROJECT_DIR to the repository".into()),
@@ -42,9 +55,12 @@ pub fn report(args: &Args) -> Value {
         .storage_dir
         .clone()
         .unwrap_or_else(|| args.project_dir.join(".chisel"));
+    if let Err(msg) = crate::allowlist_sig::reject_reparse_storage_dir(&dir) {
+        return answer(HealthState::Error, "damaged", msg, fix("analyze"));
+    }
     if !dir.join(store::STORE_NAME).is_file() {
         return answer(
-            false,
+            HealthState::Unindexed,
             "missing",
             "no snapshot yet; the first read tool call analyses the project, or run analyze".into(),
             fix("analyze"),
@@ -57,7 +73,7 @@ pub fn report(args: &Args) -> Value {
             Ok(doc) => store::counts_of(&doc),
             Err(e) => {
                 return answer(
-                    false,
+                    HealthState::Error,
                     "damaged",
                     format!("the snapshot cannot be read: {}", e.0),
                     fix("analyze"),
@@ -74,7 +90,7 @@ pub fn report(args: &Args) -> Value {
         .filter(|j| j.1 != "update" || n("code_units") == 0)
     {
         return answer(
-            false,
+            HealthState::Indexing,
             "building",
             format!(
                 "a {kind} job ({id}) is running; read tools wait for it or answer with its job_id"
@@ -89,13 +105,21 @@ pub fn report(args: &Args) -> Value {
     if n("code_units") == 0 {
         if analysed {
             return answer(
-                true,
+                HealthState::ReadyEmpty,
                 "ready",
                 "analysed: no code file Chisel reads in this project".into(),
                 Value::Null,
             );
         }
-        return answer(false, "empty", format!("snapshot holds no analysis ({} recorded results); the first read tool call analyses the project", n("test_results")), fix("analyze"));
+        return answer(
+            HealthState::Unindexed,
+            "empty",
+            format!(
+                "snapshot holds no analysis ({} recorded results); the first read tool call analyses the project",
+                n("test_results")
+            ),
+            fix("analyze"),
+        );
     }
     let facts = format!(
         "{} code files, {} code units, {} test units, {} test edges, {} commits",
@@ -135,7 +159,7 @@ pub fn report(args: &Args) -> Value {
     };
     if let Some((id, _)) = job {
         return with_freshness(answer(
-            true,
+            HealthState::Ready,
             "ready",
             format!("{facts}; update job {id} is bringing it up to HEAD, answers until then say how far behind they are"),
             Value::Null,
@@ -145,7 +169,7 @@ pub fn report(args: &Args) -> Value {
         Some(now) if !analysed_head.is_empty() && now != analysed_head => {
             // Behind HEAD, and that is no fault: the next read call refreshes it first.
             with_freshness(answer(
-                true,
+                HealthState::Ready,
                 "ready",
                 format!(
                     "{facts}; {}, the next read call brings it up to date",
@@ -154,7 +178,7 @@ pub fn report(args: &Args) -> Value {
                 Value::Null,
             ))
         }
-        _ => with_freshness(answer(true, "ready", facts, Value::Null)),
+        _ => with_freshness(answer(HealthState::Ready, "ready", facts, Value::Null)),
     }
 }
 
@@ -197,5 +221,9 @@ pub fn run(args: &Args) -> i32 {
             println!("fix: {fix}");
         }
     }
-    0
+    if value.get("health").and_then(|v| v.as_str()) == Some("ERROR") {
+        1
+    } else {
+        0
+    }
 }

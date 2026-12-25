@@ -13,14 +13,18 @@
 //!    already carried it, a re-indented block) and a marker that moved together with the line
 //!    after it are not additions.
 
+pub mod corpus;
+mod corpus_rules;
 mod lang;
 mod lex;
 mod rust;
+mod rust_macro;
 
 use crate::json::Value;
 use lang::{line_hits, Hit};
 use lex::{classify, Family, Lexed, Syntax};
 use rust::rust_enclosing_hits;
+pub(crate) use rust_macro::rust_enclosing_mod_lines as enclosing_rust_mod_lines;
 use std::collections::BTreeMap;
 
 /// Maximum `allows_with_reason` entries returned inline (`allows_with_reason_total` reports more).
@@ -164,12 +168,14 @@ pub fn added_lines_from_section(section: &str) -> Vec<(usize, String)> {
 }
 
 fn one_line(raw: &str, max_chars: usize) -> String {
-    raw.split_whitespace()
+    let flat: String = raw
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
         .take(max_chars)
-        .collect()
+        .collect();
+    crate::sanitize::sanitize_untrusted_text(&flat)
 }
 
 /// Markers of numbered lines outside a whole-file view: consecutive runs are lexed together.
@@ -239,7 +245,10 @@ pub fn scan_diff(
                             || t.contains("reason")
                             || t.contains("ignore")
                             || t.contains("allow")
-                            || t.contains("expect")))
+                            || t.contains("expect")
+                            || t.contains("cfg")
+                            || t.contains("any(")
+                            || t.contains("false")))
             })
         });
         if !wanted {
@@ -300,7 +309,12 @@ pub fn scan_diff(
                         .iter()
                         .any(|(_, t)| t.contains("reason") || t.contains('"'));
                     let attr_kw_added = hunk.added.iter().any(|(_, t)| {
-                        t.contains("ignore") || t.contains("allow") || t.contains("expect")
+                        t.contains("ignore")
+                            || t.contains("allow")
+                            || t.contains("expect")
+                            || t.contains("cfg")
+                            || t.contains("any(")
+                            || t.contains("false")
                     });
                     if reason_touched || attr_kw_added {
                         let span = if let (Some((first, _)), Some((last, _))) =
@@ -337,7 +351,12 @@ pub fn scan_diff(
     }
     for (file, content) in untracked {
         let (syntax, family) = classify(file);
-        if family == Family::Prose || content.as_bytes().contains(&0) || !could_mark(content) {
+        if family == Family::Prose
+            || (family == Family::Other
+                && syntax == Syntax::Plain
+                && content.as_bytes().contains(&0))
+            || !could_mark(content)
+        {
             continue;
         }
         let lx = Lexed::new(content, syntax);
@@ -381,10 +400,12 @@ pub fn scan_diff(
 
 /// A cheap test before a file is read and lexed: could this text hold any marker at all?
 fn could_mark(text: &str) -> bool {
-    const HINTS: [&str; 16] = [
+    const HINTS: [&str; 18] = [
         "#",
         "skip",
         "Skip",
+        ".only",
+        ".fixme",
         "xit",
         "xdescribe",
         "xtest",
