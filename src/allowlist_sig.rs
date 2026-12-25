@@ -127,6 +127,32 @@ pub fn reject_reparse_storage_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// If `candidate` is an absolute path whose ancestor prefix canonicalizes to `canon_base`
+/// (e.g. Windows 8.3 short paths like `RUNNER~1` or macOS `/var` -> `/private/var`),
+/// rebase the remaining tail onto `canon_base` so `reject_reparse_below` still inspects
+/// every path segment inside `canon_base`.
+fn rebase_abs_to_canon_base(candidate: &Path, canon_base: &Path) -> PathBuf {
+    if path_starts_with_ci(candidate, canon_base) || !candidate.is_absolute() {
+        return candidate.to_path_buf();
+    }
+    let mut prefix = PathBuf::new();
+    for comp in candidate.components() {
+        prefix.push(comp);
+        if matches!(comp, Component::Prefix(_)) {
+            continue;
+        }
+        if let Ok(canon) = fs::canonicalize(&prefix) {
+            let clean = strip_verbatim_prefix(&canon);
+            if path_starts_with_ci(&clean, canon_base) && path_starts_with_ci(canon_base, &clean) {
+                if let Ok(tail) = candidate.strip_prefix(&prefix) {
+                    return canon_base.join(tail);
+                }
+            }
+        }
+    }
+    candidate.to_path_buf()
+}
+
 /// Resolve a caller-supplied read path strictly inside `repo_root`, rejecting empty/NUL/ADS,
 /// `..` traversal, symlinks/reparse points on any ancestor or leaf, and outside-repo paths.
 pub fn resolve_contained_read(repo_root: &Path, raw: &str, label: &str) -> Result<PathBuf, String> {
@@ -151,7 +177,7 @@ pub fn resolve_contained_read(repo_root: &Path, raw: &str, label: &str) -> Resul
         .map(|c| strip_verbatim_prefix(&c))
         .unwrap_or_else(|_| strip_verbatim_prefix(repo_root));
     let candidate = if p.is_absolute() {
-        strip_verbatim_prefix(p)
+        rebase_abs_to_canon_base(&strip_verbatim_prefix(p), &canon_root)
     } else {
         if trimmed.contains(':') {
             return Err(format!("{label}: colon/ADS path refused ({trimmed})"));
@@ -242,7 +268,13 @@ pub fn resolve_contained_receipt_write(
     };
 
     let candidate = if p.is_absolute() {
-        strip_verbatim_prefix(p)
+        let stripped = strip_verbatim_prefix(p);
+        let rebased = rebase_abs_to_canon_base(&stripped, &base);
+        if path_starts_with_ci(&rebased, &base) {
+            rebased
+        } else {
+            rebase_abs_to_canon_base(&stripped, &default_store)
+        }
     } else {
         if trimmed.contains(':') {
             return Err(format!("write_receipt: colon/ADS path refused ({trimmed})"));
