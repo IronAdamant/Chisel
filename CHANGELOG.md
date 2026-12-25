@@ -5,6 +5,16 @@ All notable changes to Chisel are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 2026-12-26
+
+### Added
+- **Risk-Tier Contracts (`R0..R3`) & Runner-Gate Provenance (`src/risk_contract.rs`, `src/cli_gates.rs`):** Aligned `critic_blocking_scope` contract schemas (`R0`–`R3`) with `Mem-Harness`, wired `Limes` TCB elevation to `R2`, added `runner-gate.json` provenance metadata, 5-state `health` in `ready --json`, per-call `project_root`, and compact-by-default MCP output.
+- **Embedded `Velum v0.3.6` subset (`src/velum/`, 10 files, `stamp=b9559775...`):** Synced verbatim `git_union.rs`, `git_config.rs`, and sibling modules verified via `velum embed-check src/velum`.
+
+### Security & Hardening (QA Passes #1/#2, Combined Suites #1/#2, Meta-Reviews #1/#2)
+- **MCP Framing & DoS Guards (`src/mcp_frame.rs`, `src/mcp.rs`):** Aligned max line and `Content-Length` frame cap to `4 MiB` with `8 KiB` prefix retention extracting top-level primitive `"id"` for `-32600` responses, matched `Content-Length` vs. newline reply framing, capped `Content-Length` skip body (`16 MiB`) with immediate fatal `-32600` above cap, and rejected non-primitive `id` with `-32600` + `"id": null`.
+- **Law G4 & Trusted OS Git (`src/os_trust.rs`):** Enforced fail-closed in-repo symlink / Windows NTFS junction accounting, case-insensitive `GIT_*` env scrubbing, trusted OS `git` binary pinning, and pure-Rust local-first Windows `core.autocrlf` (`310` tests).
+
 ## [0.29.0]: 2026-12-18
 
 ### Added
