@@ -1223,10 +1223,10 @@ impl Engine {
 
     pub(super) fn scan_code_files(&self, git: &GitAnalyzer) -> Vec<String> {
         let mut files = if self.include_ignored {
-            walk_code(&self.project_dir)
+            walk_code(&self.project_dir, true)
         } else {
             git.ls_code_candidates()
-                .unwrap_or_else(|_| walk_code(&self.project_dir))
+                .unwrap_or_else(|_| walk_code(&self.project_dir, false))
         };
         files.retain(|p| extract::path_has_code_extension(p) && !p.contains(".chisel/"));
         files = crate::corpus_guard::filter_contained_rel_paths(&self.project_dir, files);

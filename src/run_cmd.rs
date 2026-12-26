@@ -64,10 +64,10 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
     });
     let status = child.wait().map_err(|e| e.to_string())?;
     let grace = std::time::Duration::from_millis(200);
-    let mut out_done = out_rx.recv_timeout(grace).is_ok();
-    let mut err_done = err_rx.recv_timeout(grace).is_ok();
+    let out_done = out_rx.recv_timeout(grace).is_ok();
+    let err_done = err_rx.recv_timeout(grace).is_ok();
     #[cfg(unix)]
-    if !out_done || !err_done {
+    let (out_done, err_done) = if !out_done || !err_done {
         let pgid = format!("-{}", child.id());
         let kill_bin = if Path::new("/bin/kill").is_file() {
             "/bin/kill"
@@ -82,13 +82,13 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
             .stderr(Stdio::null())
             .status();
         let after_kill = std::time::Duration::from_millis(200);
-        if !out_done {
-            out_done = out_rx.recv_timeout(after_kill).is_ok();
-        }
-        if !err_done {
-            err_done = err_rx.recv_timeout(after_kill).is_ok();
-        }
-    }
+        (
+            out_done || out_rx.recv_timeout(after_kill).is_ok(),
+            err_done || err_rx.recv_timeout(after_kill).is_ok(),
+        )
+    } else {
+        (out_done, err_done)
+    };
     if out_done {
         let _ = out_thread.join();
     }

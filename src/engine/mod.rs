@@ -1566,7 +1566,7 @@ pub(crate) fn co_changes_of(commits: &[crate::git::Commit], min_count: i64) -> V
     rows
 }
 
-pub(crate) fn walk_code(root: &Path) -> Vec<String> {
+pub(crate) fn walk_code(root: &Path, include_ignored: bool) -> Vec<String> {
     const MAX_WALK_FILES: usize = 50_000;
     let Ok(canon_root_raw) = fs::canonicalize(root) else {
         return Vec::new();
@@ -1588,14 +1588,9 @@ pub(crate) fn walk_code(root: &Path) -> Vec<String> {
             if name.starts_with('.')
                 || matches!(
                     name.as_str(),
-                    "target"
-                        | "node_modules"
-                        | "__pycache__"
-                        | "venv"
-                        | "dist"
-                        | "build"
-                        | "vendor"
+                    "target" | "node_modules" | "__pycache__" | "venv" | "dist" | "build"
                 )
+                || (!include_ignored && name == "vendor")
             {
                 continue;
             }
