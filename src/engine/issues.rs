@@ -982,6 +982,11 @@ impl Engine {
             .iter()
             .map(|o| (self.resolve_test(o, &units, &ids, &crates), o))
             .collect();
+        if resolved.iter().any(|(id, o)| {
+            id.contains('\0') || o.message.contains('\0') || o.excerpt.contains('\0')
+        }) {
+            return Err("test output must not contain NUL bytes".into());
+        }
         let mut failing: BTreeMap<String, &Outcome> = BTreeMap::new();
         let mut passing: BTreeSet<String> = BTreeSet::new();
         for (id, o) in &resolved {

@@ -72,9 +72,98 @@ pub fn compact_value(value: Value, verbose: bool, max_bytes: usize) -> Value {
     velum_json_to_value(&shaped.value)
 }
 
+/// Detect a non-git parent directory containing multiple nested repositories or
+/// projects (e.g. `~/coding_projects`) so `chisel --warm` never triggers an
+/// unbounded cross-repository walk and memory explosion.
+fn multi_project_container_count(dir: &std::path::Path) -> Option<usize> {
+    if crate::engine::git_root(dir).is_some() {
+        return None;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut git_children = 0usize;
+    let mut project_children = 0usize;
+    for ent in rd.flatten().take(256) {
+        let name = ent.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(ft) = ent.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        let child = ent.path();
+        if child.join(".git").exists() {
+            git_children += 1;
+            project_children += 1;
+        } else if [
+            "Cargo.toml",
+            "package.json",
+            "pyproject.toml",
+            "go.mod",
+            "pom.xml",
+        ]
+        .iter()
+        .any(|m| child.join(m).is_file())
+        {
+            project_children += 1;
+        }
+    }
+    if git_children >= 2 || project_children >= 3 {
+        Some(project_children)
+    } else {
+        None
+    }
+}
+
+struct WarmLockGuard(std::path::PathBuf);
+impl Drop for WarmLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+const WARM_LOCK_STALE_SECS: u64 = 300;
+
+fn try_acquire_warm_lock(storage_dir: &std::path::Path) -> Option<WarmLockGuard> {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(storage_dir);
+    let lock = storage_dir.join("warm.lock");
+    for attempt in 0..2 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(mut f) => {
+                let _ = writeln!(f, "pid={}", std::process::id());
+                return Some(WarmLockGuard(lock));
+            }
+            Err(_) if attempt == 0 => {
+                let stale = std::fs::metadata(&lock)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() >= WARM_LOCK_STALE_SECS);
+                if stale {
+                    let _ = std::fs::remove_file(&lock);
+                    continue;
+                }
+                return None;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// Fast incremental `chisel warm` / `chisel --warm` runner.
 ///
-/// - Refuses `$HOME` / filesystem root unless `--allow-home-root`.
+/// - Refuses `$HOME`, filesystem roots, and multi-project container folders.
+/// - Serializes concurrent `--warm` invocations via an atomic `warm.lock`.
 /// - When a snapshot already exists, performs fast incremental `update` (mtime/size/git diff).
 /// - When no snapshot exists, runs initial `analyze` (bounded by `--wait-ms` when set, returning
 ///   a structured non-error `{"status":"indexing","health":"INDEXING",...}` envelope if exceeded).
@@ -99,8 +188,57 @@ pub fn run_warm(args: &Args) -> Result<i32, String> {
         return Ok(1);
     }
 
+    if let Some(child_count) = multi_project_container_count(&args.project_dir) {
+        let msg = format!(
+            "project_root looks like a multi-project container ({child_count} child projects). Target a single child repository with --project-root <repo> instead."
+        );
+        let body = Value::object(vec![
+            ("status".into(), Value::String("error".into())),
+            (
+                "health".into(),
+                Value::String(HealthState::Error.as_str().into()),
+            ),
+            ("message".into(), Value::String(msg.clone())),
+        ]);
+        if args.json {
+            println!(
+                "{}",
+                crate::json::to_string_pretty(&body).unwrap_or_default()
+            );
+        } else {
+            eprintln!("Error: {msg}");
+        }
+        return Ok(1);
+    }
+
     let started = Instant::now();
     let mut engine = Engine::open(&args.project_dir, args.storage_dir.as_deref())?;
+    let Some(_warm_lock) = try_acquire_warm_lock(engine.store.dir()) else {
+        let elapsed_ms = started.elapsed().as_millis() as i64;
+        let reply = Value::object(vec![
+            ("status".into(), Value::String("indexing".into())),
+            (
+                "health".into(),
+                Value::String(HealthState::Indexing.as_str().into()),
+            ),
+            ("tool".into(), Value::String("chisel".into())),
+            ("operation".into(), Value::String("warm".into())),
+            (
+                "progress".into(),
+                Value::String("another chisel warm is already in progress".into()),
+            ),
+            ("elapsed_ms".into(), Value::Int(elapsed_ms)),
+        ]);
+        if args.json {
+            println!(
+                "{}",
+                crate::json::to_string_pretty(&reply).unwrap_or_default()
+            );
+        } else {
+            println!("chisel warm (busy): INDEXING in {elapsed_ms} ms");
+        }
+        return Ok(0);
+    };
     if args.allow_repo_extractor {
         engine.allow_repo_extractor = true;
     }

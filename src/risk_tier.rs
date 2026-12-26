@@ -155,6 +155,9 @@ pub fn is_secret_scanner_config(path: &str) -> bool {
 
 pub fn is_persistence_migration_or_lockfile(path: &str) -> bool {
     let lower = norm_path(path).to_ascii_lowercase();
+    if lower.starts_with("target/") || lower.contains("/target/") {
+        return false;
+    }
     let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
     if lower.starts_with("migrations/") || lower.contains("/migrations/") || lower.ends_with(".sql")
     {
@@ -169,7 +172,16 @@ pub fn is_persistence_migration_or_lockfile(path: &str) -> bool {
             | "go.sum"
             | "poetry.lock"
             | "uv.lock"
-    ) || base.ends_with(".lock")
+            | "gemfile.lock"
+            | "flake.lock"
+            | "composer.lock"
+            | "podfile.lock"
+            | "package.resolved"
+            | "bun.lock"
+            | "bun.lockb"
+            | "pdm.lock"
+            | "pipfile.lock"
+    )
 }
 
 pub fn is_non_critical_manifest(path: &str) -> bool {

@@ -176,15 +176,28 @@ impl Stamp {
     /// upper case is accepted and read as lower case. An unknown scheme is an
     /// error, never a mismatch: it means a newer canonical form, not drift.
     pub fn parse(text: &str) -> Result<Stamp, StampError> {
+        let preview = |s: &str| -> String {
+            const CAP: usize = 128;
+            if s.len() <= CAP {
+                return s.to_string();
+            }
+            let mut end = CAP;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}...", &s[..end])
+        };
         let Some((name, hex)) = text.trim().split_once(':') else {
             return Err(StampError(format!(
-                "not a stamp: {text:?} (expected <scheme>:<64 hex>, for example sha256-c1:...)"
+                "not a stamp: {:?} (expected <scheme>:<64 hex>, for example sha256-c1:...)",
+                preview(text)
             )));
         };
         let Some(scheme) = Scheme::from_name(name) else {
             let known: Vec<&str> = Scheme::ALL.iter().map(|s| s.name()).collect();
             return Err(StampError(format!(
-                "unknown scheme {name:?}; this build knows {}. A newer version may have written it",
+                "unknown scheme {:?}; this build knows {}. A newer version may have written it",
+                preview(name),
                 known.join(", ")
             )));
         };

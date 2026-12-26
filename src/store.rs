@@ -279,7 +279,7 @@ impl Store {
     }
 
     pub fn units_by_file<'a>(&'a self, file: &str) -> Vec<&'a Value> {
-        self.indexed("code_units", self.units_by_file.get(file))
+        self.indexed_file("code_units", &self.units_by_file, file)
     }
 
     pub fn unit_by_id<'a>(&'a self, id: &str) -> Option<&'a Value> {
@@ -292,19 +292,57 @@ impl Store {
     }
 
     pub fn churn_for_file<'a>(&'a self, file: &str) -> Vec<&'a Value> {
-        self.indexed("churn", self.churn_by_file.get(file))
+        self.indexed_file("churn", &self.churn_by_file, file)
     }
 
     pub fn hash_for_file(&self, file: &str) -> String {
-        self.hash_by_file.get(file).cloned().unwrap_or_default()
+        if let Some(h) = self.hash_by_file.get(file) {
+            return h.clone();
+        }
+        if cfg!(any(windows, target_os = "macos")) {
+            if let Some((_, h)) = self
+                .hash_by_file
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(file))
+            {
+                return h.clone();
+            }
+        }
+        String::new()
     }
 
     pub fn blame_for_file<'a>(&'a self, file: &str) -> Vec<&'a Value> {
-        self.indexed("blame", self.blame_by_file.get(file))
+        self.indexed_file("blame", &self.blame_by_file, file)
     }
 
     pub fn co_for_file<'a>(&'a self, file: &str) -> Vec<&'a Value> {
-        self.indexed("co_changes", self.co_by_file.get(file))
+        self.indexed_file("co_changes", &self.co_by_file, file)
+    }
+
+    fn indexed_file<'a>(
+        &'a self,
+        key: &str,
+        map: &HashMap<String, Vec<usize>>,
+        file: &str,
+    ) -> Vec<&'a Value> {
+        if cfg!(any(windows, target_os = "macos")) {
+            let rows = self.rows(key);
+            let mut seen = std::collections::BTreeSet::new();
+            let mut out = Vec::new();
+            for (k, idxs) in map {
+                if k == file || k.eq_ignore_ascii_case(file) {
+                    for &i in idxs {
+                        if seen.insert(i) {
+                            if let Some(r) = rows.get(i) {
+                                out.push(r);
+                            }
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+        self.indexed(key, map.get(file))
     }
 
     fn indexed<'a>(&'a self, key: &str, idxs: Option<&Vec<usize>>) -> Vec<&'a Value> {

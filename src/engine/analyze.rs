@@ -1664,6 +1664,12 @@ impl Engine {
         message: Option<&str>,
         platform: Option<&str>,
     ) -> Result<Value, String> {
+        if test_id.contains('\0')
+            || message.is_some_and(|m| m.contains('\0'))
+            || platform.is_some_and(|p| p.contains('\0'))
+        {
+            return Err("test_id, message, and platform must not contain NUL bytes".into());
+        }
         let stored = normalize_test_id(test_id);
         let now = now_secs();
         let platform = platform
@@ -1801,6 +1807,9 @@ impl Engine {
     }
 
     pub fn record_results_batch(&mut self, rows: &[(String, bool)]) -> Result<Value, String> {
+        if rows.iter().any(|(id, _)| id.contains('\0')) {
+            return Err("test_id must not contain NUL bytes".into());
+        }
         let before = self
             .store
             .doc

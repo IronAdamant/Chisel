@@ -144,7 +144,11 @@ pub fn report(args: &Args) -> Value {
     let behind = match (&head_now, analysed_head.as_str()) {
         (Some(now), ah) if !ah.is_empty() && now == ah => Some(0u64),
         (Some(now), ah) if !ah.is_empty() => {
-            crate::git::GitAnalyzer::new(args.project_dir.to_string_lossy()).count_between(ah, now)
+            let ga = crate::git::GitAnalyzer::new(args.project_dir.to_string_lossy());
+            match ga.count_between(ah, now) {
+                Some(0) => ga.count_between(now, ah).filter(|&n| n > 0),
+                other => other,
+            }
         }
         _ => None,
     };

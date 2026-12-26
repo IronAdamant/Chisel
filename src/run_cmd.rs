@@ -31,32 +31,70 @@ pub fn run_tests(args: &Args) -> Result<i32, String> {
         cmd_args.push(path.display().to_string());
         jest_file = Some(path);
     }
-    let mut child = Command::new(&program)
-        .args(&cmd_args)
+    let mut cmd = Command::new(&program);
+    cmd.args(&cmd_args)
         .current_dir(&args.project_dir)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let out_buf = Arc::new(Mutex::new(Vec::new()));
     let err_buf = Arc::new(Mutex::new(Vec::new()));
     let out_copy = Arc::clone(&out_buf);
     let err_copy = Arc::clone(&err_buf);
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
     let out_thread = thread::spawn(move || {
         if let Some(mut pipe) = stdout {
             stream_pipe(&mut pipe, &mut io::stdout(), &out_copy);
         }
+        let _ = out_tx.send(());
     });
     let err_thread = thread::spawn(move || {
         if let Some(mut pipe) = stderr {
             stream_pipe(&mut pipe, &mut io::stdout(), &err_copy);
         }
+        let _ = err_tx.send(());
     });
     let status = child.wait().map_err(|e| e.to_string())?;
-    let _ = out_thread.join();
-    let _ = err_thread.join();
+    let grace = std::time::Duration::from_millis(200);
+    let mut out_done = out_rx.recv_timeout(grace).is_ok();
+    let mut err_done = err_rx.recv_timeout(grace).is_ok();
+    #[cfg(unix)]
+    if !out_done || !err_done {
+        let pgid = format!("-{}", child.id());
+        let kill_bin = if Path::new("/bin/kill").is_file() {
+            "/bin/kill"
+        } else {
+            "/usr/bin/kill"
+        };
+        let _ = Command::new(kill_bin)
+            .env_clear()
+            .args(["-KILL", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let after_kill = std::time::Duration::from_millis(200);
+        if !out_done {
+            out_done = out_rx.recv_timeout(after_kill).is_ok();
+        }
+        if !err_done {
+            err_done = err_rx.recv_timeout(after_kill).is_ok();
+        }
+    }
+    if out_done {
+        let _ = out_thread.join();
+    }
+    if err_done {
+        let _ = err_thread.join();
+    }
     let code = status.code().unwrap_or(1);
     let stdout_text =
         String::from_utf8_lossy(&out_buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned();

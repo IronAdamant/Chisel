@@ -1567,6 +1567,7 @@ pub(crate) fn co_changes_of(commits: &[crate::git::Commit], min_count: i64) -> V
 }
 
 pub(crate) fn walk_code(root: &Path) -> Vec<String> {
+    const MAX_WALK_FILES: usize = 50_000;
     let Ok(canon_root_raw) = fs::canonicalize(root) else {
         return Vec::new();
     };
@@ -1574,14 +1575,27 @@ pub(crate) fn walk_code(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![canon_root.clone()];
     while let Some(dir) = stack.pop() {
+        if out.len() >= MAX_WALK_FILES {
+            break;
+        }
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for ent in rd.flatten() {
+            if out.len() >= MAX_WALK_FILES {
+                break;
+            }
             let path = ent.path();
             let name = ent.file_name().to_string_lossy().to_string();
             if name.starts_with('.')
-                || name == "target"
-                || name == "node_modules"
-                || name == "__pycache__"
+                || matches!(
+                    name.as_str(),
+                    "target"
+                        | "node_modules"
+                        | "__pycache__"
+                        | "venv"
+                        | "dist"
+                        | "build"
+                        | "vendor"
+                )
             {
                 continue;
             }
@@ -1601,6 +1615,10 @@ pub(crate) fn walk_code(root: &Path) -> Vec<String> {
                 continue;
             }
             if meta.is_dir() {
+                // Never cross into nested standalone `.git` repositories.
+                if path != canon_root && path.join(".git").exists() {
+                    continue;
+                }
                 stack.push(path);
             } else if meta.is_file() {
                 if let Ok(rel) = path.strip_prefix(&canon_root) {
